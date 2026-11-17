@@ -42,7 +42,7 @@ function readRun(): OwnedRun {
 
 test("SH-LLM-PREFERENCES: authenticated per-user selections persist in isolated PostgreSQL", async (t) => {
   const run = readRun();
-  const jwtSecret = "integration-test-auth-secret-min-32-chars-long!";
+  const jwtSecret = "test_integration_jwt_secret_min_32_chars_2026";
   const url = requireTestDatabaseUrl(
     `postgresql://${run.user}:${run.password}@127.0.0.1:${run.pgPort}/${run.database}?sslmode=disable`,
     { host: "127.0.0.1", port: run.pgPort, database: run.database, role: run.user, password: run.password },

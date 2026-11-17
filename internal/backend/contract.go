@@ -140,8 +140,9 @@ func schemaJSONValue(v any) any {
 func (r *Route) Validate(req *http.Request, params map[string]string, body Object) error {
 	if r.OperationID == "upsertWebAiPreference" {
 		// The generic request normalizer removes additional properties to match
-		// the broader Ajv behavior. Preferences deliberately reject them instead:
-		// owner and provider connection fields must never be accepted from clients.
+		// broader Ajv behavior. Preferences deliberately reject unknown fields:
+		// only catalogue selections are accepted, never ownership or provider
+		// connection fields.
 		if err := rejectUnknownLlmPreferenceFields(body); err != nil {
 			return err
 		}
