@@ -59,15 +59,10 @@ func (s *Server) getFoodPlan(ctx context.Context, r *Request) (Result, error) {
 // A food plan is one shared JSON document. Do not merge a stale document or
 // automatically retry its write: the caller must reconcile a 409 explicitly.
 func (s *Server) saveFoodPlan(ctx context.Context, r *Request) (Result, error) {
-	version, err := foodPlanVersion(text(r.Body["baseVersion"]))
-	if err != nil {
+	if _, err := foodPlanVersion(text(r.Body["baseVersion"])); err != nil {
 		return Result{}, err
 	}
 	scope, err := babyScope(ctx, s.DB, r.Principal.UserID, r.Params["babyId"], true)
-	if err != nil {
-		return Result{}, err
-	}
-	raw, err := jsonText(r.Body["planData"])
 	if err != nil {
 		return Result{}, err
 	}
@@ -81,15 +76,36 @@ func (s *Server) saveFoodPlan(ctx context.Context, r *Request) (Result, error) {
 	if _, err = lockFamily(ctx, tx, scope.FamilyID); err != nil {
 		return Result{}, err
 	}
-	current, err := babyScope(ctx, tx, r.Principal.UserID, scope.BabyID, true)
+	result, err := s.saveFoodPlanTx(ctx, tx, r, scope)
 	if err != nil {
 		return Result{}, err
 	}
+	if err = tx.Commit(ctx); err != nil {
+		return Result{}, legacyQueryFailure(err)
+	}
+	return ok(result)
+}
+
+// saveFoodPlanTx shares the optimistic-lock write with MCP's atomic record
+// batch. The caller owns the surrounding family lock and transaction.
+func (s *Server) saveFoodPlanTx(ctx context.Context, tx pgx.Tx, r *Request, scope Scope) (Object, error) {
+	version, err := foodPlanVersion(text(r.Body["baseVersion"]))
+	if err != nil {
+		return nil, err
+	}
+	raw, err := jsonText(r.Body["planData"])
+	if err != nil {
+		return nil, err
+	}
+	current, err := babyScope(ctx, tx, r.Principal.UserID, scope.BabyID, true)
+	if err != nil {
+		return nil, err
+	}
 	if current.FamilyID != scope.FamilyID {
-		return Result{}, apiError(403, "BABY_SCOPE_MISMATCH", "Baby scope changed")
+		return nil, apiError(403, "BABY_SCOPE_MISMATCH", "Baby scope changed")
 	}
 	if version == math.MaxInt64 {
-		return Result{}, apiError(409, "CONCURRENCY_CONFLICT", "Food plan version range exhausted")
+		return nil, apiError(409, "CONCURRENCY_CONFLICT", "Food plan version range exhausted")
 	}
 	var row Object
 	if version == 0 {
@@ -101,13 +117,10 @@ func (s *Server) saveFoodPlan(ctx context.Context, r *Request) (Result, error) {
 			WHERE family_id=$1 AND baby_id=$2 AND version=$3 RETURNING to_jsonb(p)`, scope.FamilyID, scope.BabyID, version, raw)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Result{}, apiError(409, "CONCURRENCY_CONFLICT", "Food plan changed; reload before saving")
+		return nil, apiError(409, "CONCURRENCY_CONFLICT", "Food plan changed; reload before saving")
 	}
 	if err != nil {
-		return Result{}, legacyQueryFailure(err)
+		return nil, legacyQueryFailure(err)
 	}
-	if err = tx.Commit(ctx); err != nil {
-		return Result{}, legacyQueryFailure(err)
-	}
-	return ok(foodPlanDTO(row))
+	return foodPlanDTO(row), nil
 }

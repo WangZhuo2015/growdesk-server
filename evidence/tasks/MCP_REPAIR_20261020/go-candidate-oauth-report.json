@@ -1,0 +1,7 @@
+{
+  "status": "PASS",
+  "scenarios": 9,
+  "owner": "fc689cfa8ea6a39b",
+  "prismaOAuthDrift": "none",
+  "prismaDiff": "/tmp/growdesk-mcp-oauth-schema-diff-fc689cfa8ea6a39b.sql"
+}

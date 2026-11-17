@@ -1,0 +1,50 @@
+{
+  "internal/backend/passport_connection.go": {
+    "baselineSha256": null,
+    "candidateSha256": "9dad4d0bce5f1d94eb39b8440a1357e2eaf12bc1fb5528d886f80f8058d5f713"
+  },
+  "internal/backend/passport_connection_test.go": {
+    "baselineSha256": null,
+    "candidateSha256": "1a4d153ddb43f2d6f07de68fb53da16b69b30bc5a0383dbf7bc71c43449f9042"
+  },
+  "internal/backend/passport_ws.go": {
+    "baselineSha256": "f3c154b577587bba5c7c44af01b2a86f576931287b683fd0e1e1cd960705bcdd",
+    "candidateSha256": "c7f4a5698865276a5b640ee197f95c6b01ef7d8724730dd3acad543dea5ddeaf"
+  },
+  "internal/backend/passport_voice_diagnostics.go": {
+    "baselineSha256": "0e93569886241aa91f997b4ec26f13e366eef247207243f1be368215777c4832",
+    "candidateSha256": "1511e514305d565864297191ee01de84e7223839cdfce1411af537d8e7134bb3"
+  },
+  "internal/backend/stream_diagnostics.go": {
+    "baselineSha256": "82b24f5e9392adb3b1d7767fae447ad522e43c86dd20a4318daaa96068029261",
+    "candidateSha256": "0ea2d4311defabbe25e79322f897bc6cc304c14952ed7fb62112d7550f82401f"
+  },
+  "internal/backend/passport_tts.go": {
+    "baselineSha256": "cda4c2d3972ac82453ef26b03b17e46864c18986322f5d0340c9f845d9a93367",
+    "candidateSha256": "84ef654017e38097f26a8c71a17edf3e33e7ab553fc25c0923ac9ab31f7d9310"
+  },
+  "internal/backend/passport_tts_local.go": {
+    "baselineSha256": "2c8f17a5972609261145fc5b98645e96d8576d527e1e6d61c7a00f777ff186af",
+    "candidateSha256": "7438c2a7e2c272601ef1211661fbbc582b5c3b2d5fe1eb26edb733d9dd70ce6d"
+  },
+  "internal/backend/passport_tts_stages.go": {
+    "baselineSha256": null,
+    "candidateSha256": "5c8775ba6a886f4ea1ef90232409914b30c5df31fc7a0de7c9cfb0b4834b288e"
+  },
+  "internal/backend/passport_tts_stages_test.go": {
+    "baselineSha256": null,
+    "candidateSha256": "da6c33c00efc86ed717f0184ee22602e5b7feec7f42442b20d169688a531b5e1"
+  },
+  "deploy/tts/synthesize.py": {
+    "baselineSha256": null,
+    "candidateSha256": "dbe56d3094a9ef2e1334e59e8af0a2e5270dea30d67e49e1ac29936226027a65"
+  },
+  "scripts/passport-tts-benchmark.py": {
+    "baselineSha256": null,
+    "candidateSha256": "619d1aed12c1cc5ec8f34f36ad92d767d05d4eb0a9d66cd2c7c09509f2851476"
+  },
+  "internal/backend/passport_tts_stages_linux_test.go": {
+    "baselineSha256": null,
+    "candidateSha256": "f99148fbcf9dcd51ff86f3a1b176eed5ca4ab8af59386e65d9bdf089db8bd111"
+  }
+}

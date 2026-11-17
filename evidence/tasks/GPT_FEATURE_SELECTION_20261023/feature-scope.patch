@@ -1,0 +1,2293 @@
+--- a/components/ui/ChatGPTPlanControls.tsx
++++ b/components/ui/ChatGPTPlanControls.tsx
+@@ -1,17 +1,23 @@
+ "use client";
+ 
+-import { useEffect, useRef, useState } from "react";
++import { useCallback, useEffect, useRef, useState } from "react";
+ import { LlmFeaturePreferences } from "@/components/ui/LlmFeaturePreferences";
+ import { useBabyStore } from "@/stores/useBabyStore";
+ import {
+   cacheLlmPreferenceSelection,
+   clearChatGPTModelCatalog,
+   installLlmPreferenceLogoutCleanup,
++  normalizeChatGPTModelCatalog,
++  normalizeChatGPTProfileMetadata,
+   normalizeLlmPreferenceSnapshot,
+   readChatGPTModelCatalog,
++  readChatGPTProfileMetadata,
+   readLlmPreferenceSnapshot,
+   writeChatGPTModelCatalog,
++  writeChatGPTProfileMetadata,
+   writeLlmPreferenceSnapshot,
++  type ChatGPTModelMetadata,
++  type ChatGPTProfileMetadata,
+   type LlmPreferenceSelection,
+   type LlmPreferenceSnapshot,
+   type LlmProfileMetadata,
+@@ -19,13 +25,29 @@
+ 
+ export interface ChatGPTSelection { profileId: string; modelId: string }
+ export interface ChatControlReadiness { ready: boolean; message?: string }
+-interface Profile { id: string; email: string; name: string; connected: boolean; sharing: boolean; reauthorize: boolean }
++type Profile = ChatGPTProfileMetadata;
+ interface Status { profiles: Profile[]; pending: { id: string; status: string; message?: string }[] }
+ interface Attempt { id: string; profile_id: string; authorization_url: string; callback_port: number; expires_at: number }
+ type ApiProfile = LlmProfileMetadata;
+-interface ChatGPTModel { id: string; name: string; input?: string[] }
++type ChatGPTModel = ChatGPTModelMetadata;
++type ModelCatalogState = { ownerId: string; profileId: string; models: ChatGPTModel[]; loading: boolean; error: string };
+ type SavedSelection = LlmPreferenceSelection;
+ interface PreferencesResponse { data: LlmPreferenceSnapshot }
++
++function initialModelCatalogs(userId: string | null): Record<string, ModelCatalogState> {
++  if (!userId) return {};
++  const snapshot = readLlmPreferenceSnapshot(userId);
++  const profileIds = new Set<string>([
++    ...(readChatGPTProfileMetadata(userId) || []).map(profile => profile.id),
++    ...(snapshot?.preferences.filter(item => item.source === "chatgpt").map(item => item.profileId) || []),
++  ]);
++  const catalogs: Record<string, ModelCatalogState> = {};
++  for (const profileId of profileIds) {
++    const models = readChatGPTModelCatalog(userId, profileId);
++    if (models) catalogs[profileId] = { ownerId: userId, profileId, models, loading: false, error: "" };
++  }
++  return catalogs;
++}
+ 
+ function sameSelection(left: SavedSelection | undefined, right: SavedSelection | undefined): boolean {
+   return Boolean(left && right && left.feature === right.feature && left.source === right.source
+@@ -62,30 +84,38 @@
+ }
+ 
+ function ChatGPTPlanControlsForUser({ disabled, onReadinessChange, onClose, presentation, userId }: ChatGPTPlanControlsProps & { presentation: "settings" | "compact"; userId: string | null }) {
+-  const [profiles, setProfiles] = useState<Profile[]>([]);
+-  const [chatStatusLoaded, setChatStatusLoaded] = useState(false);
++  const initialSnapshot = userId ? readLlmPreferenceSnapshot(userId) : null;
++  const initialChatGPTProfiles = userId ? readChatGPTProfileMetadata(userId) : null;
++  const [profiles, setProfiles] = useState<Profile[]>(initialChatGPTProfiles || []);
++  const [chatStatusLoaded, setChatStatusLoaded] = useState(Boolean(initialChatGPTProfiles));
++  const [chatStatusError, setChatStatusError] = useState("");
+   const [profileId, setProfileId] = useState("");
+-  const [modelCatalog, setModelCatalog] = useState<{ ownerId: string; profileId: string; models: ChatGPTModel[] } | null>(null);
+-  const models = modelCatalog?.ownerId === userId && modelCatalog.profileId === profileId ? modelCatalog.models : [];
++  const [modelCatalogs, setModelCatalogs] = useState<Record<string, ModelCatalogState>>(() => initialModelCatalogs(userId));
++  const modelCatalogsRef = useRef(modelCatalogs);
++  const pendingModelRequests = useRef(new Map<string, Promise<ChatGPTModel[]>>());
++  const completedModelRequests = useRef(new Set<string>());
++  const currentCatalog = modelCatalogs[profileId]?.ownerId === userId ? modelCatalogs[profileId] : undefined;
++  const models = currentCatalog?.models || [];
++  const loadingModels = Boolean(currentCatalog?.loading);
+   const [modelId, setModelId] = useState("");
+   const modelIdRef = useRef(modelId); modelIdRef.current = modelId;
+   const [attempt, setAttempt] = useState<Attempt>();
+   const [message, setMessage] = useState("");
+   const [busy, setBusy] = useState(false);
+-  const [loadingModels, setLoadingModels] = useState(false);
+   const [catalogVersion, setCatalogVersion] = useState(0);
+-  const [apiProfiles, setApiProfiles] = useState<ApiProfile[]>([]);
+-  const [apiProfileId, setApiProfileId] = useState("");
+-  const [defaultApiProfileId, setDefaultApiProfileId] = useState("");
+-  const [defaultApiModel, setDefaultApiModel] = useState("");
++  const [apiProfiles, setApiProfiles] = useState<ApiProfile[]>(initialSnapshot?.profiles || []);
++  const [apiProfileId, setApiProfileId] = useState(initialSnapshot?.activeProfileId || initialSnapshot?.defaultModelInfo?.profileId || "");
++  const [defaultApiProfileId, setDefaultApiProfileId] = useState(initialSnapshot?.activeProfileId || initialSnapshot?.defaultModelInfo?.profileId || "");
++  const [defaultApiModel, setDefaultApiModel] = useState(initialSnapshot?.defaultModelInfo?.model || "");
+   const [selectedSource, setSelectedSource] = useState<"api" | "chatgpt">("api");
+-  const [preferenceLoaded, setPreferenceLoaded] = useState(false);
++  const [preferenceLoaded, setPreferenceLoaded] = useState(Boolean(initialSnapshot));
++  const [preferenceSnapshot, setPreferenceSnapshot] = useState<LlmPreferenceSnapshot | null>(initialSnapshot);
+   const [preferenceSelection, setPreferenceSelection] = useState<SavedSelection>();
+   const [preferenceError, setPreferenceError] = useState("");
+   const [savingPreference, setSavingPreference] = useState(false);
+   const [preferenceMessage, setPreferenceMessage] = useState("");
+   const [preferenceLoadError, setPreferenceLoadError] = useState("");
+-  const [usingCachedPreferences, setUsingCachedPreferences] = useState(false);
++  const [usingCachedPreferences, setUsingCachedPreferences] = useState(Boolean(initialSnapshot));
+   const preferenceGeneration = useRef(0);
+   const preferenceQueue = useRef<{ running: boolean; pending?: SavedSelection }>({ running: false });
+   const selectionRevision = useRef(0);
+@@ -96,6 +126,64 @@
+   const selectedSourceRef = useRef(selectedSource); selectedSourceRef.current = selectedSource;
+   const profileIdRef = useRef(profileId); profileIdRef.current = profileId;
+ 
++  const updateModelCatalog = useCallback((nextProfileId: string, value: ModelCatalogState) => {
++    const next = { ...modelCatalogsRef.current, [nextProfileId]: value };
++    modelCatalogsRef.current = next;
++    setModelCatalogs(next);
++  }, []);
++
++  const requestChatGPTModels = useCallback((requestedProfileId: string, force = false): Promise<ChatGPTModel[]> => {
++    if (!userId || !requestedProfileId) return Promise.resolve([]);
++    const pending = pendingModelRequests.current.get(requestedProfileId);
++    if (pending) return pending;
++    const existing = modelCatalogsRef.current[requestedProfileId];
++    const cached = readChatGPTModelCatalog(userId, requestedProfileId);
++    const cachedModels = existing?.ownerId === userId ? existing.models : cached || [];
++    if (!force && completedModelRequests.current.has(requestedProfileId)) return Promise.resolve(cachedModels);
++    if (cached && (!existing || existing.ownerId !== userId || !existing.models.length)) {
++      updateModelCatalog(requestedProfileId, { ownerId: userId, profileId: requestedProfileId, models: cached, loading: false, error: "" });
++    }
++    if (force) completedModelRequests.current.delete(requestedProfileId);
++    const previous = modelCatalogsRef.current[requestedProfileId];
++    updateModelCatalog(requestedProfileId, {
++      ownerId: userId, profileId: requestedProfileId,
++      models: previous?.ownerId === userId ? previous.models : cachedModels,
++      loading: true, error: "",
++    });
++    const ownerId = userId;
++    const request = api<{ models: unknown }>("?profile_id=" + encodeURIComponent(requestedProfileId), undefined, lifecycle.current?.signal)
++      .then(data => {
++        const freshModels = normalizeChatGPTModelCatalog(data.models);
++        if (!freshModels) throw new Error("ChatGPT 模型列表格式无效");
++        if (ownerId === useBabyStore.getState().user?.id) {
++          writeChatGPTModelCatalog(ownerId, requestedProfileId, freshModels);
++          completedModelRequests.current.add(requestedProfileId);
++          updateModelCatalog(requestedProfileId, { ownerId, profileId: requestedProfileId, models: freshModels, loading: false, error: "" });
++        }
++        return freshModels;
++      })
++      .catch(error => {
++        if (ownerId === useBabyStore.getState().user?.id) {
++          const current = modelCatalogsRef.current[requestedProfileId];
++          updateModelCatalog(requestedProfileId, {
++            ownerId, profileId: requestedProfileId,
++            models: current?.ownerId === ownerId ? current.models : cachedModels,
++            loading: false, error: error instanceof Error ? error.message : "ChatGPT 模型读取失败",
++          });
++        }
++        throw error;
++      })
++      .finally(() => {
++        if (ownerId === useBabyStore.getState().user?.id) {
++          const current = modelCatalogsRef.current[requestedProfileId];
++          if (current?.ownerId === ownerId) updateModelCatalog(requestedProfileId, { ...current, loading: false });
++        }
++        pendingModelRequests.current.delete(requestedProfileId);
++      });
++    pendingModelRequests.current.set(requestedProfileId, request);
++    return request;
++  }, [userId, updateModelCatalog]);
++
+   useEffect(() => {
+     const controller = new AbortController();
+     lifecycle.current = controller;
+@@ -103,15 +191,20 @@
+     if (!userId) {
+       setPreferenceLoaded(false);
+       setChatStatusLoaded(false);
++      setChatStatusError("");
++      setProfiles([]);
+       setApiProfiles([]);
++      setPreferenceSnapshot(null);
+       setPreferenceLoadError("请登录后配置模型");
+       return () => controller.abort();
+     }
+ 
+     const cached = readLlmPreferenceSnapshot(userId);
++    const cachedProfiles = readChatGPTProfileMetadata(userId);
+     const selectionRevisionAtStart = selectionRevision.current;
+     const persistedRevisionAtStart = persistedRevision.current;
+     const applySnapshot = (prefs: LlmPreferenceSnapshot, applySelection: boolean) => {
++      setPreferenceSnapshot(prefs);
+       setApiProfiles(prefs.profiles || []);
+       const saved = readChatSelection(prefs);
+       const defaultProfileId = prefs.activeProfileId || prefs.defaultModelInfo?.profileId || "";
+@@ -143,15 +236,27 @@
+ 
+     void api<Status>("", undefined, controller.signal)
+       .then(data => {
+-        if (controller.signal.aborted || generation !== preferenceGeneration.current) return;
+-        setProfiles(data.profiles);
++        if (controller.signal.aborted || generation !== preferenceGeneration.current || userId !== useBabyStore.getState().user?.id) return;
++        const freshProfiles = normalizeChatGPTProfileMetadata(data.profiles);
++        if (!freshProfiles) throw new Error("ChatGPT 账号列表格式无效");
++        setProfiles(freshProfiles);
++        writeChatGPTProfileMetadata(userId, freshProfiles);
++        setChatStatusError("");
+         if (!profileIdRef.current) {
+-          const connected = data.profiles.find(item => item.connected && item.sharing) || data.profiles[0];
++          const connected = freshProfiles.find(item => item.connected && item.sharing) || freshProfiles[0];
+           if (connected) { setProfileId(connected.id); profileIdRef.current = connected.id; }
+         }
+       })
+-      .catch(error => { if (!controller.signal.aborted && generation === preferenceGeneration.current) setMessage(error.message); })
+-      .finally(() => { if (!controller.signal.aborted && generation === preferenceGeneration.current) setChatStatusLoaded(true); });
++      .catch(error => {
++        if (!controller.signal.aborted && generation === preferenceGeneration.current && userId === useBabyStore.getState().user?.id) {
++          const message = error instanceof Error ? error.message : "ChatGPT 账号读取失败";
++          setChatStatusError(message);
++          if (!cachedProfiles) setMessage(message);
++        }
++      })
++      .finally(() => {
++        if (!controller.signal.aborted && generation === preferenceGeneration.current && userId === useBabyStore.getState().user?.id) setChatStatusLoaded(true);
++      });
+ 
+     void fetch("/api/ai/preferences", { credentials: "same-origin", cache: "no-store", signal: controller.signal })
+       .then(async response => {
+@@ -184,23 +289,13 @@
+   }, [userId]);
+ 
+   useEffect(() => {
+-    const controller = new AbortController();
+-    if (selectedSource !== "chatgpt" || !profileId) { setModelCatalog(null); setLoadingModels(false); return () => controller.abort(); }
+-    const cachedModels = userId ? readChatGPTModelCatalog(userId, profileId) : null;
+-    setModelCatalog(cachedModels ? { ownerId: userId!, profileId, models: cachedModels } : null);
+-    setLoadingModels(true);
++    if (selectedSource !== "chatgpt" || !profileId) return;
+     const selectionRevisionAtStart = selectionRevision.current;
+     const modelIdAtStart = modelIdRef.current;
+-    void api<{ models: ChatGPTModel[] }>("?profile_id=" + encodeURIComponent(profileId), undefined, controller.signal)
+-      .then(data => {
+-        if (!controller.signal.aborted && userId === useBabyStore.getState().user?.id
++    void requestChatGPTModels(profileId, true)
++      .then(freshModels => {
++        if (userId === useBabyStore.getState().user?.id
+           && selectedSourceRef.current === "chatgpt" && profileIdRef.current === profileId) {
+-          const freshModels = Array.isArray(data.models) ? data.models.flatMap(model => {
+-            if (!model || typeof model.id !== "string" || !model.id.trim() || typeof model.name !== "string" || !model.name.trim()) return [];
+-            return [{ id: model.id.slice(0, 256), name: model.name.slice(0, 256), input: Array.isArray(model.input) ? model.input.filter(item => typeof item === "string").slice(0, 8).map(item => item.slice(0, 64)) : [] }];
+-          }).slice(0, 256) : [];
+-          setModelCatalog({ ownerId: userId || "", profileId, models: freshModels });
+-          if (userId) writeChatGPTModelCatalog(userId, profileId, freshModels);
+           const selectionChangedDuringFetch = selectionRevision.current !== selectionRevisionAtStart
+             || modelIdRef.current !== modelIdAtStart;
+           const nextModelId = selectionChangedDuringFetch
+@@ -214,10 +309,11 @@
+           }
+         }
+       })
+-      .catch(error => { if (!controller.signal.aborted) setMessage(error.message); })
+-      .finally(() => { if (!controller.signal.aborted) setLoadingModels(false); });
+-    return () => controller.abort();
+-  }, [selectedSource, profileId, catalogVersion, userId]);
++      .catch(error => {
++        if (userId === useBabyStore.getState().user?.id && selectedSourceRef.current === "chatgpt" && profileIdRef.current === profileId)
++          setMessage(error instanceof Error ? error.message : "ChatGPT 模型读取失败");
++      });
++  }, [selectedSource, profileId, catalogVersion, userId, requestChatGPTModels]);
+ 
+   async function persistSelection(next: SavedSelection): Promise<void> {
+     if (!userId) return;
+@@ -328,9 +424,14 @@
+       if (Date.now() >= attempt.expires_at) { setMessage("授权已超时，请重新连接。"); setAttempt(undefined); return; }
+       try {
+         const data = await api<Status>("", undefined, controller.signal);
+-        setProfiles(data.profiles);
++        const freshProfiles = normalizeChatGPTProfileMetadata(data.profiles);
++        if (!freshProfiles) throw new Error("ChatGPT 账号列表格式无效");
++        setProfiles(freshProfiles);
++        writeChatGPTProfileMetadata(userId, freshProfiles);
++        setChatStatusLoaded(true);
++        setChatStatusError("");
+         const current = data.pending.find(p => p.id === attempt.id);
+-        if (current?.status === "connected") { setProfileId(attempt.profile_id); profileIdRef.current = attempt.profile_id; setCatalogVersion(version => version + 1); setMessage(data.profiles.find(profile => profile.id === attempt.profile_id)?.sharing ? "ChatGPT 已连接，后续请求将使用你的套餐额度。" : "ChatGPT 账号已连接，但尚未允许套餐使用，请重新授权。"); setAttempt(undefined); return; }
++        if (current?.status === "connected") { setProfileId(attempt.profile_id); profileIdRef.current = attempt.profile_id; setCatalogVersion(version => version + 1); setMessage(freshProfiles.find(profile => profile.id === attempt.profile_id)?.sharing ? "ChatGPT 已连接，后续请求将使用你的套餐额度。" : "ChatGPT 账号已连接，但尚未允许套餐使用，请重新授权。"); setAttempt(undefined); return; }
+         if (current?.status === "error") { setMessage(current.message || "授权未完成，请重试。"); setAttempt(undefined); return; }
+       } catch (error) { if (!controller.signal.aborted) setMessage(error instanceof Error ? error.message : "连接暂不可用"); }
+       if (!controller.signal.aborted) timer = setTimeout(() => { void poll(); }, 2500);
+@@ -354,11 +455,23 @@
+       const disconnectedProfileId = profileId;
+       const result = await api<{ revoked: boolean }>("", { action: "disconnect", profile_id: disconnectedProfileId }, lifecycle.current?.signal);
+       clearChatGPTModelCatalog(userId, disconnectedProfileId);
++      const disconnectedProfiles = profiles.map(profile => profile.id === disconnectedProfileId
++        ? { ...profile, connected: false, sharing: false, reauthorize: true }
++        : profile);
++      setProfiles(disconnectedProfiles);
++      writeChatGPTProfileMetadata(userId, disconnectedProfiles);
++      const nextCatalogs = { ...modelCatalogsRef.current };
++      delete nextCatalogs[disconnectedProfileId];
++      modelCatalogsRef.current = nextCatalogs;
++      setModelCatalogs(nextCatalogs);
+       if (selectedSourceRef.current === "chatgpt" && profileIdRef.current === disconnectedProfileId) {
+-        setModelCatalog(null); setModelId(""); modelIdRef.current = "";
++        setModelId(""); modelIdRef.current = "";
+       }
+       setMessage(result.revoked ? "已断开 ChatGPT 连接。可重新授权或选择现有 API 配置。" : "本应用已断开；远端撤销尚未确认，请在 ChatGPT 设置中断开此应用。");
+-      const data = await api<Status>("", undefined, lifecycle.current?.signal); setProfiles(data.profiles);
++      const data = await api<Status>("", undefined, lifecycle.current?.signal);
++      const freshProfiles = normalizeChatGPTProfileMetadata(data.profiles);
++      if (!freshProfiles) throw new Error("ChatGPT 账号列表格式无效");
++      setProfiles(freshProfiles); writeChatGPTProfileMetadata(userId, freshProfiles); setChatStatusError(""); setChatStatusLoaded(true);
+     } catch (error) { if (!lifecycle.current?.signal.aborted) setMessage(error instanceof Error ? error.message : "断开连接未完成"); }
+     finally { if (!lifecycle.current?.signal.aborted) setBusy(false); }
+   }
+@@ -501,6 +614,17 @@
+         {selectedSource === "chatgpt" && profileId && <p>相关宝宝资料会发送至 OpenAI，使用你授权的 ChatGPT 套餐额度。</p>}
+       </div>
+     </section>
+-    <LlmFeaturePreferences disabled={disabled || !preferenceLoaded} userId={userId} />
++    <LlmFeaturePreferences
++      disabled={disabled}
++      userId={userId}
++      snapshot={preferenceSnapshot}
++      preferenceLoading={!preferenceLoaded}
++      preferenceError={preferenceLoadError}
++      chatGPTProfiles={profiles}
++      chatGPTStatusLoaded={chatStatusLoaded}
++      chatGPTStatusError={chatStatusError}
++      chatGPTModelCatalogs={modelCatalogs}
++      onLoadChatGPTModels={requestChatGPTModels}
++    />
+   </div>;
+ }
+--- a/components/ui/LlmFeaturePreferences.tsx
++++ b/components/ui/LlmFeaturePreferences.tsx
+@@ -1,23 +1,31 @@
+ "use client";
+ 
+-import { useEffect, useMemo, useRef, useState } from "react";
++import { useEffect, useRef, useState } from "react";
+ import {
+   cacheLlmPreferenceSelection,
+   normalizeLlmPreferenceSnapshot,
+-  readLlmPreferenceSnapshot,
+-  writeLlmPreferenceSnapshot,
++  type ChatGPTModelMetadata,
++  type ChatGPTProfileMetadata,
+   type LlmPreferenceFeature,
+   type LlmPreferenceSelection,
++  type LlmPreferenceSnapshot,
+   type LlmProfileMetadata,
+-  type LlmPreferenceSnapshot,
+ } from "@/lib/llm-preference-client-cache";
+ 
+ type Feature = Exclude<LlmPreferenceFeature, "chat" | "search">;
+-type Selection = LlmPreferenceSelection & { feature: Feature; source: "api" };
+-type ProfilesResponse = { data: LlmPreferenceSnapshot };
++type Selection = LlmPreferenceSelection & { feature: Feature };
+ type RevisionMap = Partial<Record<Feature, number>>;
+ type SelectionMap = Partial<Record<Feature, Selection>>;
++type SourceMap = Partial<Record<Feature, "api" | "chatgpt">>;
++type ProfileMap = Partial<Record<Feature, string>>;
+ type SaveQueue = { running: boolean; pending?: Selection };
++type ModelCatalogState = {
++  ownerId: string;
++  profileId: string;
++  models: ChatGPTModelMetadata[];
++  loading: boolean;
++  error: string;
++};
+ 
+ const FEATURE_ROWS: { id: Feature; label: string; vision: boolean }[] = [
+   { id: "daily_summary", label: "每日日报", vision: false },
+@@ -36,7 +44,7 @@
+ function featureSelectionMap(snapshot: LlmPreferenceSnapshot): SelectionMap {
+   const selections: SelectionMap = {};
+   for (const item of snapshot.preferences) {
+-    if (item.source !== "api" || item.feature === "chat" || item.feature === "search") continue;
++    if (item.feature === "chat" || item.feature === "search") continue;
+     selections[item.feature] = item as Selection;
+   }
+   return selections;
+@@ -45,15 +53,17 @@
+ function initialDrafts(snapshot: LlmPreferenceSnapshot): SelectionMap {
+   const persisted = featureSelectionMap(snapshot);
+   const fallbackProfileId = snapshot.activeProfileId || snapshot.defaultModelInfo?.profileId || "";
++  const fallbackProfile = snapshot.profiles.find(item => item.id === fallbackProfileId && item.available)
++    || snapshot.profiles.find(item => item.available);
+   const defaults: SelectionMap = {};
+   for (const row of FEATURE_ROWS) {
+     if (persisted[row.id]) {
+       defaults[row.id] = persisted[row.id];
+       continue;
+     }
+-    const profile = snapshot.profiles.find((item) => item.id === fallbackProfileId);
++    const profile = snapshot.profiles.find(item => item.id === fallbackProfileId) || fallbackProfile;
+     const modelId = modelFor(profile, row.vision);
+-    if (profile && modelId) defaults[row.id] = { feature: row.id, source: "api", profileId: profile.id, modelId };
++    if (profile && profile.available && modelId) defaults[row.id] = { feature: row.id, source: "api", profileId: profile.id, modelId };
+   }
+   return defaults;
+ }
+@@ -66,142 +76,248 @@
+ function parseSelection(value: unknown, feature: Feature): Selection {
+   const snapshot = normalizeLlmPreferenceSnapshot({ preferences: [value], profiles: [], activeProfileId: "" });
+   const selection = snapshot?.preferences[0];
+-  if (!selection || selection.feature !== feature || selection.source !== "api") throw new Error("保存响应格式无效");
++  if (!selection || selection.feature !== feature) throw new Error("保存响应格式无效");
+   return selection as Selection;
+ }
+ 
+-function LlmFeaturePreferencesForUser({ disabled, userId }: { disabled: boolean; userId: string | null }) {
+-  const [profiles, setProfiles] = useState<LlmProfileMetadata[]>([]);
++function isUsableChatGPTProfile(profile: ChatGPTProfileMetadata | undefined): boolean {
++  return Boolean(profile?.connected && profile.sharing && !profile.reauthorize);
++}
++
++function modelsForFeature(models: ChatGPTModelMetadata[] | undefined, vision: boolean): ChatGPTModelMetadata[] {
++  return (models || []).filter(model => vision ? model.input.includes("image") : model.input.includes("text"));
++}
++
++type LlmFeaturePreferencesProps = {
++  disabled: boolean;
++  userId: string | null;
++  snapshot: LlmPreferenceSnapshot | null;
++  preferenceLoading: boolean;
++  preferenceError: string;
++  chatGPTProfiles: ChatGPTProfileMetadata[];
++  chatGPTStatusLoaded: boolean;
++  chatGPTStatusError: string;
++  chatGPTModelCatalogs: Record<string, ModelCatalogState>;
++  onLoadChatGPTModels: (profileId: string) => Promise<ChatGPTModelMetadata[]>;
++};
++
++export function LlmFeaturePreferences({
++  disabled,
++  userId,
++  snapshot,
++  preferenceLoading,
++  preferenceError,
++  chatGPTProfiles,
++  chatGPTStatusLoaded,
++  chatGPTStatusError,
++  chatGPTModelCatalogs,
++  onLoadChatGPTModels,
++}: LlmFeaturePreferencesProps) {
+   const [saved, setSaved] = useState<SelectionMap>({});
+   const [drafts, setDrafts] = useState<SelectionMap>({});
+-  const [loading, setLoading] = useState(Boolean(userId));
+-  const [loadError, setLoadError] = useState("");
+-  const [usingCache, setUsingCache] = useState(false);
++  const [sources, setSources] = useState<SourceMap>({});
++  const [profileIds, setProfileIds] = useState<ProfileMap>({});
+   const [saving, setSaving] = useState<Partial<Record<Feature, boolean>>>({});
+   const [messages, setMessages] = useState<Partial<Record<Feature, string>>>({});
+   const [errors, setErrors] = useState<Partial<Record<Feature, string>>>({});
+-  const controllerRef = useRef<AbortController | null>(null);
+-  const generationRef = useRef(0);
+-  const ownerRef = useRef(userId);
+-  ownerRef.current = userId;
++  const savedRef = useRef<SelectionMap>({});
+   const draftsRef = useRef<SelectionMap>({});
+-  const savedRef = useRef<SelectionMap>({});
++  const sourcesRef = useRef<SourceMap>({});
++  const profileIdsRef = useRef<ProfileMap>({});
+   const draftRevisionRef = useRef<RevisionMap>({});
+   const saveRevisionRef = useRef<RevisionMap>({});
+   const queuesRef = useRef(new Map<Feature, SaveQueue>());
++  const ownerRef = useRef(userId);
++  ownerRef.current = userId;
++  const loadModelsRef = useRef(onLoadChatGPTModels);
++  loadModelsRef.current = onLoadChatGPTModels;
++  const requestedProfilesRef = useRef(new Set<string>());
++  const controllerRef = useRef<AbortController | null>(null);
++  const appliedSnapshotRef = useRef<{
++    ownerId: string | null;
++    draftRevisions: RevisionMap;
++    saveRevisions: RevisionMap;
++  }>({ ownerId: userId, draftRevisions: {}, saveRevisions: {} });
+ 
+   useEffect(() => {
+-    const generation = ++generationRef.current;
+-    ownerRef.current = userId;
+     const controller = new AbortController();
+     controllerRef.current = controller;
++    ownerRef.current = userId;
+     if (!userId) {
+-      setProfiles([]); setSaved({}); setDrafts({}); draftsRef.current = {}; savedRef.current = {};
+-      setLoadError("请登录后配置模型"); setLoading(false); setUsingCache(false);
+-      return () => controller.abort();
+-    }
+-
+-    const cached = readLlmPreferenceSnapshot(userId);
+-    if (cached) {
+-      const cachedSaved = featureSelectionMap(cached);
+-      const cachedDrafts = initialDrafts(cached);
+-      setProfiles(cached.profiles); setSaved(cachedSaved); setDrafts(cachedDrafts);
+-      savedRef.current = cachedSaved; draftsRef.current = cachedDrafts;
+-      setLoading(true); setLoadError(""); setUsingCache(true);
+-    } else {
+-      setProfiles([]); setSaved({}); setDrafts({}); savedRef.current = {}; draftsRef.current = {};
+-      setLoading(true); setLoadError(""); setUsingCache(false);
+-    }
+-
+-    const draftRevisionAtStart = { ...draftRevisionRef.current };
+-    const saveRevisionAtStart = { ...saveRevisionRef.current };
+-    void fetch("/api/ai/preferences", {
+-      credentials: "same-origin", cache: "no-store", signal: controller.signal,
+-    }).then(async (response) => {
+-      const value = await response.json();
+-      if (!response.ok) throw new Error(value.error || "模型配置加载失败");
+-      const snapshot = normalizeLlmPreferenceSnapshot(value.data);
+-      if (!snapshot) throw new Error("模型配置响应格式无效");
+-      return snapshot;
+-    }).then((snapshot) => {
+-      if (controller.signal.aborted || generation !== generationRef.current || ownerRef.current !== userId) return;
+-      const incomingSaved = featureSelectionMap(snapshot);
+-      const defaults = initialDrafts(snapshot);
+-      const nextSaved = { ...savedRef.current };
+-      const nextDrafts = { ...draftsRef.current };
+-      for (const row of FEATURE_ROWS) {
+-        if ((saveRevisionRef.current[row.id] || 0) === (saveRevisionAtStart[row.id] || 0)) {
+-          if (incomingSaved[row.id]) nextSaved[row.id] = incomingSaved[row.id];
+-          else delete nextSaved[row.id];
+-        }
+-        if ((draftRevisionRef.current[row.id] || 0) === (draftRevisionAtStart[row.id] || 0)) {
+-          if (defaults[row.id]) nextDrafts[row.id] = defaults[row.id];
+-          else delete nextDrafts[row.id];
++      setSaved({}); setDrafts({}); setSources({}); setProfileIds({});
++      savedRef.current = {}; draftsRef.current = {}; sourcesRef.current = {}; profileIdsRef.current = {};
++      setErrors({}); setMessages({});
++    }
++    return () => controller.abort();
++  }, [userId]);
++
++  useEffect(() => {
++    if (!snapshot || !userId || ownerRef.current !== userId) return;
++    const applied = appliedSnapshotRef.current.ownerId === userId
++      ? appliedSnapshotRef.current
++      : { ownerId: userId, draftRevisions: {}, saveRevisions: {} };
++    const incomingSaved = featureSelectionMap(snapshot);
++    const defaults = initialDrafts(snapshot);
++    const nextSaved = { ...savedRef.current };
++    const nextDrafts = { ...draftsRef.current };
++    const nextSources = { ...sourcesRef.current };
++    const nextProfileIds = { ...profileIdsRef.current };
++
++    for (const row of FEATURE_ROWS) {
++      const savedUnchanged = (saveRevisionRef.current[row.id] || 0) === (applied.saveRevisions[row.id] || 0);
++      const draftUnchanged = (draftRevisionRef.current[row.id] || 0) === (applied.draftRevisions[row.id] || 0);
++      if (savedUnchanged) {
++        if (incomingSaved[row.id]) nextSaved[row.id] = incomingSaved[row.id];
++        else delete nextSaved[row.id];
++      }
++      if (draftUnchanged) {
++        const initial = defaults[row.id];
++        if (initial) {
++          nextDrafts[row.id] = initial;
++          nextSources[row.id] = initial.source;
++          nextProfileIds[row.id] = initial.profileId;
++        } else {
++          delete nextDrafts[row.id];
++          nextSources[row.id] = "api";
++          const profile = snapshot.profiles.find(item => item.id === snapshot.activeProfileId && item.available)
++            || snapshot.profiles.find(item => item.available);
++          if (profile) nextProfileIds[row.id] = profile.id;
++          else delete nextProfileIds[row.id];
+         }
+       }
+-      setProfiles(snapshot.profiles); setSaved(nextSaved); setDrafts(nextDrafts);
+-      savedRef.current = nextSaved; draftsRef.current = nextDrafts;
+-      const noLocalChangesSinceFetch = FEATURE_ROWS.every((row) =>
+-        (draftRevisionRef.current[row.id] || 0) === (draftRevisionAtStart[row.id] || 0)
+-        && (saveRevisionRef.current[row.id] || 0) === (saveRevisionAtStart[row.id] || 0));
+-      if (ownerRef.current === userId && noLocalChangesSinceFetch) writeLlmPreferenceSnapshot(userId, snapshot);
+-      setUsingCache(false); setLoadError("");
+-    }).catch((error: unknown) => {
+-      if (!controller.signal.aborted && generation === generationRef.current && ownerRef.current === userId) {
+-        setLoadError(error instanceof Error ? error.message : "模型配置加载失败");
+-      }
+-    }).finally(() => {
+-      if (!controller.signal.aborted && generation === generationRef.current && ownerRef.current === userId) setLoading(false);
+-    });
+-
+-    return () => {
+-      controller.abort();
+-      if (generationRef.current === generation) generationRef.current += 1;
++    }
++
++    savedRef.current = nextSaved; draftsRef.current = nextDrafts;
++    sourcesRef.current = nextSources; profileIdsRef.current = nextProfileIds;
++    setSaved(nextSaved); setDrafts(nextDrafts); setSources(nextSources); setProfileIds(nextProfileIds);
++    appliedSnapshotRef.current = {
++      ownerId: userId,
++      draftRevisions: { ...draftRevisionRef.current },
++      saveRevisions: { ...saveRevisionRef.current },
+     };
+-  }, [userId]);
+-
+-  const availableProfiles = useMemo(() => profiles.filter((profile) => profile.available), [profiles]);
+-
+-  function updateDraft(feature: Feature, selection: Selection | undefined): void {
+-    const next = { ...draftsRef.current, [feature]: selection };
+-    if (!selection) delete next[feature];
+-    draftsRef.current = next;
++  }, [userId, snapshot]);
++
++  function updateChoice(feature: Feature, source: "api" | "chatgpt", profileId: string, selection?: Selection): void {
++    const nextDrafts = { ...draftsRef.current };
++    if (selection) nextDrafts[feature] = selection;
++    else delete nextDrafts[feature];
++    const nextSources = { ...sourcesRef.current, [feature]: source };
++    const nextProfileIds = { ...profileIdsRef.current, [feature]: profileId };
++    draftsRef.current = nextDrafts; sourcesRef.current = nextSources; profileIdsRef.current = nextProfileIds;
+     draftRevisionRef.current[feature] = (draftRevisionRef.current[feature] || 0) + 1;
+-    setDrafts(next);
+-    setErrors((current) => ({ ...current, [feature]: "" }));
++    setDrafts(nextDrafts); setSources(nextSources); setProfileIds(nextProfileIds);
++    setErrors(current => ({ ...current, [feature]: "" }));
+     const queue = queuesRef.current.get(feature);
+-    if (queue?.running && selection) {
++    if (queue?.running) {
+       queue.pending = selection;
+-      setMessages((current) => ({ ...current, [feature]: "最新选择将继续保存…" }));
++      setMessages(current => ({ ...current, [feature]: selection ? "最新选择将继续保存…" : "请选择可用模型后保存" }));
+     } else {
+-      setMessages((current) => ({ ...current, [feature]: "未保存" }));
+-    }
+-  }
+-
+-  function changeProfile(feature: Feature, profileId: string, vision: boolean): void {
+-    const profile = profiles.find((item) => item.id === profileId);
+-    const modelId = modelFor(profile, vision);
+-    updateDraft(feature, profile && modelId ? { feature, source: "api", profileId, modelId } : undefined);
+-  }
++      setMessages(current => ({ ...current, [feature]: selection && !sameSelection(savedRef.current[feature], selection) ? "未保存" : "" }));
++    }
++  }
++
++  function changeSource(feature: Feature, source: "api" | "chatgpt"): void {
++    const row = FEATURE_ROWS.find(item => item.id === feature)!;
++    const persisted = savedRef.current[feature];
++    if (source === "api") {
++      const fallbackId = snapshot?.activeProfileId || snapshot?.defaultModelInfo?.profileId || "";
++      const profileId = persisted?.source === "api" ? persisted.profileId
++        : snapshot?.profiles.find(item => item.id === fallbackId && item.available)?.id
++          || snapshot?.profiles.find(item => item.available)?.id || "";
++      const profile = snapshot?.profiles.find(item => item.id === profileId);
++      const modelId = persisted?.source === "api" && persisted.profileId === profileId
++        ? persisted.modelId : modelFor(profile, row.vision);
++      updateChoice(feature, "api", profileId, profile?.available && modelId
++        ? { feature, source: "api", profileId, modelId } : undefined);
++      return;
++    }
++
++    const currentProfileId = sourcesRef.current[feature] === "chatgpt" ? profileIdsRef.current[feature] || "" : "";
++    const savedChatProfileId = persisted?.source === "chatgpt" ? persisted.profileId : "";
++    const firstUsable = chatGPTProfiles.find(isUsableChatGPTProfile);
++    const profileId = [savedChatProfileId, currentProfileId, firstUsable?.id || ""]
++      .find(id => id && chatGPTProfiles.some(profile => profile.id === id && isUsableChatGPTProfile(profile)))
++      || (savedChatProfileId && !chatGPTStatusLoaded ? savedChatProfileId : "");
++    const catalog = profileId ? chatGPTModelCatalogs[profileId] : undefined;
++    const models = modelsForFeature(catalog?.ownerId === userId && catalog.profileId === profileId ? catalog.models : [], row.vision);
++    const savedModel = persisted?.source === "chatgpt" && persisted.profileId === profileId
++      ? models.find(model => model.id === persisted.modelId) : undefined;
++    const modelId = savedModel?.id || models[0]?.id || "";
++    updateChoice(feature, "chatgpt", profileId, modelId ? { feature, source: "chatgpt", profileId, modelId } : undefined);
++  }
++
++  function changeProfile(feature: Feature, profileId: string): void {
++    const row = FEATURE_ROWS.find(item => item.id === feature)!;
++    const profile = snapshot?.profiles.find(item => item.id === profileId);
++    const modelId = modelFor(profile, row.vision);
++    updateChoice(feature, "api", profileId, profile?.available && modelId
++      ? { feature, source: "api", profileId, modelId } : undefined);
++  }
++
++  function changeChatGPTProfile(feature: Feature, profileId: string): void {
++    const row = FEATURE_ROWS.find(item => item.id === feature)!;
++    const catalog = chatGPTModelCatalogs[profileId];
++    const models = modelsForFeature(catalog?.ownerId === userId && catalog.profileId === profileId ? catalog.models : [], row.vision);
++    const currentSaved = savedRef.current[feature];
++    const savedModel = currentSaved?.source === "chatgpt" && currentSaved.profileId === profileId
++      ? models.find(model => model.id === currentSaved.modelId) : undefined;
++    const modelId = savedModel?.id || models[0]?.id || "";
++    updateChoice(feature, "chatgpt", profileId, modelId ? { feature, source: "chatgpt", profileId, modelId } : undefined);
++  }
++
++  function chooseModel(feature: Feature, modelId: string): void {
++    const rowSource = sourcesRef.current[feature] || "api";
++    const profileId = profileIdsRef.current[feature] || "";
++    if (!profileId || !modelId) return;
++    updateChoice(feature, rowSource, profileId, { feature, source: rowSource, profileId, modelId });
++  }
++
++  useEffect(() => {
++    for (const row of FEATURE_ROWS) {
++      if ((sources[row.id] || drafts[row.id]?.source) !== "chatgpt") continue;
++      const profileId = profileIds[row.id] || drafts[row.id]?.profileId || "";
++      if (!profileId) continue;
++      const account = chatGPTProfiles.find(profile => profile.id === profileId);
++      if (chatGPTStatusLoaded && account && !isUsableChatGPTProfile(account)) continue;
++      const requestKey = userId + ":" + profileId;
++      if (requestedProfilesRef.current.has(requestKey)) continue;
++      requestedProfilesRef.current.add(requestKey);
++      void loadModelsRef.current(profileId).catch(() => { requestedProfilesRef.current.delete(requestKey); });
++    }
++  }, [userId, sources, profileIds, drafts, chatGPTProfiles, chatGPTStatusLoaded]);
++
++  useEffect(() => {
++    for (const row of FEATURE_ROWS) {
++      if ((sources[row.id] || drafts[row.id]?.source) !== "chatgpt") continue;
++      const profileId = profileIds[row.id] || drafts[row.id]?.profileId || "";
++      const selection = draftsRef.current[row.id];
++      if (!profileId || selection?.modelId) continue;
++      const catalog = chatGPTModelCatalogs[profileId];
++      if (catalog?.ownerId !== userId || catalog.profileId !== profileId) continue;
++      const model = modelsForFeature(catalog.models, row.vision)[0];
++      if (model) updateChoice(row.id, "chatgpt", profileId, { feature: row.id, source: "chatgpt", profileId, modelId: model.id });
++    }
++  }, [userId, sources, profileIds, drafts, chatGPTModelCatalogs]);
+ 
+   async function save(feature: Feature): Promise<void> {
++    const saveOwner = userId;
+     const selection = draftsRef.current[feature];
+-    if (!selection || !userId) return;
+-    const currentQueue = queuesRef.current.get(feature);
+-    if (currentQueue?.running) {
+-      currentQueue.pending = selection;
+-      setMessages((current) => ({ ...current, [feature]: "最新选择将继续保存…" }));
++    if (!selection || !saveOwner) return;
++    const activeQueue = queuesRef.current.get(feature);
++    if (activeQueue?.running) {
++      activeQueue.pending = selection;
++      setMessages(current => ({ ...current, [feature]: "最新选择将继续保存…" }));
+       return;
+     }
+ 
+     const queue: SaveQueue = { running: true };
+     queuesRef.current.set(feature, queue);
+-    setSaving((current) => ({ ...current, [feature]: true }));
+-    setErrors((current) => ({ ...current, [feature]: "" }));
+-    setMessages((current) => ({ ...current, [feature]: "正在保存…" }));
++    setSaving(current => ({ ...current, [feature]: true }));
++    setErrors(current => ({ ...current, [feature]: "" }));
++    setMessages(current => ({ ...current, [feature]: "正在保存…" }));
+     let next: Selection | undefined = selection;
+     try {
+-      while (next && ownerRef.current === userId && !controllerRef.current?.signal.aborted) {
++      while (next && ownerRef.current === saveOwner && !controllerRef.current?.signal.aborted) {
+         const requested = next;
+         queue.pending = undefined;
+         try {
+@@ -213,86 +329,164 @@
+           const value = await response.json();
+           if (!response.ok) throw new Error(value.error || "保存失败，请重试");
+           const savedSelection = parseSelection(value.data, feature);
+-          if (ownerRef.current !== userId || controllerRef.current?.signal.aborted) break;
++          if (ownerRef.current !== saveOwner || controllerRef.current?.signal.aborted) break;
+           saveRevisionRef.current[feature] = (saveRevisionRef.current[feature] || 0) + 1;
+           const savedNext = { ...savedRef.current, [feature]: savedSelection };
+           savedRef.current = savedNext; setSaved(savedNext);
+-          cacheLlmPreferenceSelection(userId, savedSelection);
++          cacheLlmPreferenceSelection(saveOwner, savedSelection);
+           const pending = queue.pending;
+           if (pending && !sameSelection(pending, savedSelection)) {
+-            next = pending;
+-            queue.pending = undefined;
+-            setMessages((current) => ({ ...current, [feature]: "继续保存最新选择…" }));
++            next = pending; queue.pending = undefined;
++            setMessages(current => ({ ...current, [feature]: "继续保存最新选择…" }));
+           } else {
+             next = undefined;
+-            setMessages((current) => ({ ...current, [feature]: "已保存" }));
++            setMessages(current => ({ ...current, [feature]: "已保存" }));
+           }
+         } catch (error) {
+-          if (ownerRef.current !== userId || controllerRef.current?.signal.aborted) break;
++          if (ownerRef.current !== saveOwner || controllerRef.current?.signal.aborted) break;
+           const pending = queue.pending;
+           if (pending && !sameSelection(pending, requested)) {
+             next = pending; queue.pending = undefined;
+-            setMessages((current) => ({ ...current, [feature]: "继续保存最新选择…" }));
++            setMessages(current => ({ ...current, [feature]: "继续保存最新选择…" }));
+             continue;
+           }
+-          const message = error instanceof Error ? error.message : "保存失败，请重试";
+-          setErrors((current) => ({ ...current, [feature]: message }));
+-          setMessages((current) => ({ ...current, [feature]: "保存失败" }));
++          setErrors(current => ({ ...current, [feature]: error instanceof Error ? error.message : "保存失败，请重试" }));
++          setMessages(current => ({ ...current, [feature]: "保存失败" }));
+           next = undefined;
+         }
+       }
+     } finally {
+       queue.running = false;
+       queuesRef.current.delete(feature);
+-      if (ownerRef.current === userId && !controllerRef.current?.signal.aborted) {
+-        setSaving((current) => ({ ...current, [feature]: false }));
++      if (ownerRef.current === saveOwner && !controllerRef.current?.signal.aborted) {
++        setSaving(current => ({ ...current, [feature]: false }));
+       }
+     }
+   }
+ 
+-  const canShowRows = profiles.length > 0 || !loading;
++  const apiProfiles = snapshot?.profiles || [];
++  const availableApiProfiles = apiProfiles.filter(profile => profile.available);
+   return <section className="rounded-xl border border-primary/15 p-3 text-xs" aria-label="其他功能的模型配置">
+     <div className="mb-2">
+       <h3 className="font-semibold text-sm">其他 AI 功能的模型</h3>
+-      <p className="text-text-muted">每项功能可单独选择 API 配置并保存模型。</p>
++      <p className="text-text-muted">每项功能可单独选择 API 配置或 ChatGPT 账号，并保存对应模型。</p>
+     </div>
++    {preferenceLoading && !snapshot && <p role="status" className="mb-2 text-text-muted">正在读取模型配置…</p>}
++    {preferenceError && <p role="alert" className="mb-2 text-red-700">模型偏好读取失败：{preferenceError}</p>}
+     <div className="flex flex-col gap-2">
+-      {!canShowRows && <p role="status">正在读取模型配置…</p>}
+-      {userId && loadError && canShowRows && <p role={profiles.length ? "status" : "alert"} className="text-red-700">模型配置刷新失败：{loadError}{profiles.length ? "，当前显示已保存的本机缓存" : ""}</p>}
+-      {canShowRows && <>
+-        {FEATURE_ROWS.map((row) => {
+-          const draft = drafts[row.id];
+-          const profile = profiles.find((item) => item.id === draft?.profileId);
+-          const isSaved = Boolean(saved[row.id] && saved[row.id]?.profileId === draft?.profileId && saved[row.id]?.modelId === draft?.modelId);
+-          return <section key={row.id} aria-label={row.label} className="rounded-lg border border-primary/10 p-2">
+-            <div className="flex flex-wrap items-center justify-between gap-2">
+-              <strong>{row.label}{row.vision ? " · 视觉模型" : " · 文本模型"}</strong>
+-              <span className="text-text-muted">{messages[row.id] || (isSaved ? "已保存" : usingCache ? "使用缓存配置" : "使用默认配置，尚未单独保存")}</span>
+-            </div>
+-            <div className="mt-2 flex flex-wrap items-center gap-2">
+-              <label className="flex min-w-[12rem] flex-1 items-center gap-1">API 配置
+-                <select aria-label={`${row.label} API 配置`} className="min-w-0 flex-1 rounded border p-1 bg-card" disabled={disabled || availableProfiles.length === 0} value={draft?.profileId || ""} onChange={(event) => changeProfile(row.id, event.target.value, row.vision)}>
++      {FEATURE_ROWS.map(row => {
++        const draft = drafts[row.id];
++        const source = sources[row.id] || draft?.source || "api";
++        const profileId = profileIds[row.id] || draft?.profileId || "";
++        const apiProfile = apiProfiles.find(item => item.id === profileId);
++        const chatGPTProfile = chatGPTProfiles.find(item => item.id === profileId);
++        const catalog = chatGPTModelCatalogs[profileId]?.ownerId === userId
++          && chatGPTModelCatalogs[profileId]?.profileId === profileId
++          ? chatGPTModelCatalogs[profileId] : undefined;
++        const chatModels = modelsForFeature(catalog?.models, row.vision);
++        const modelIsSupported = source === "api"
++          ? Boolean(apiProfile?.available && modelFor(apiProfile, row.vision) === draft?.modelId)
++          : Boolean(isUsableChatGPTProfile(chatGPTProfile) && chatModels.some(model => model.id === draft?.modelId));
++        const isSaved = sameSelection(saved[row.id], draft);
++        const rowMessage = messages[row.id] || (isSaved ? "已保存" : draft ? "当前选择尚未保存" : "请选择可用模型");
++        const chatProfilesForSelect = [...chatGPTProfiles];
++        if (source === "chatgpt" && profileId && !chatProfilesForSelect.some(profile => profile.id === profileId)) {
++          chatProfilesForSelect.push({ id: profileId, email: "", name: "已保存账号", connected: false, sharing: false, reauthorize: true });
++        }
++
++        return <section key={row.id} aria-label={row.label} className="rounded-lg border border-primary/10 p-2">
++          <div className="flex flex-wrap items-center justify-between gap-2">
++            <strong>{row.label}{row.vision ? " · 视觉模型" : " · 文本模型"}</strong>
++            <span className="text-text-muted">{rowMessage}</span>
++          </div>
++          <div className="mt-2 flex flex-col gap-2">
++            <label className="flex min-w-0 items-center gap-2">模型来源
++              <select
++                aria-label={row.label + " 模型来源"}
++                className="min-w-0 flex-1 rounded border p-1 bg-card"
++                disabled={disabled}
++                value={source}
++                onChange={event => changeSource(row.id, event.target.value as "api" | "chatgpt")}
++              >
++                <option value="api">API 配置</option>
++                <option value="chatgpt">ChatGPT 账号</option>
++              </select>
++            </label>
++            {source === "api" ? <>
++              <label className="flex min-w-0 items-center gap-2">API 配置
++                <select
++                  aria-label={row.label + " API 配置"}
++                  className="min-w-0 flex-1 rounded border p-1 bg-card"
++                  disabled={disabled || availableApiProfiles.length === 0}
++                  value={profileId}
++                  onChange={event => changeProfile(row.id, event.target.value)}
++                >
+                   <option value="">请选择配置</option>
+-                  {profiles.map((item) => <option key={item.id} value={item.id} disabled={!item.available}>{item.name} · {item.provider}{item.available ? "" : "（不可用）"}</option>)}
++                  {apiProfiles.map(item => <option key={item.id} value={item.id} disabled={!item.available}>{item.name} · {item.provider}{item.available ? "" : "（不可用）"}</option>)}
+                 </select>
+               </label>
+-              <label className="flex min-w-[12rem] flex-1 items-center gap-1">模型
+-                <select aria-label={`${row.label} 模型`} className="min-w-0 flex-1 rounded border p-1 bg-card" disabled={disabled || !profile?.available} value={draft?.modelId || ""} onChange={(event) => updateDraft(row.id, { feature: row.id, source: "api", profileId: profile!.id, modelId: event.target.value })}>
+-                  {draft?.modelId && <option value={draft.modelId}>{draft.modelId}</option>}
+-                  {!draft?.modelId && <option value="">此配置没有可用模型</option>}
++            </> : <>
++              <label className="flex min-w-0 items-center gap-2">ChatGPT 账号
++                <select
++                  aria-label={row.label + " ChatGPT 账号"}
++                  className="min-w-0 flex-1 rounded border p-1 bg-card"
++                  disabled={disabled || chatProfilesForSelect.length === 0}
++                  value={profileId}
++                  onChange={event => changeChatGPTProfile(row.id, event.target.value)}
++                >
++                  <option value="">请选择账号</option>
++                  {chatProfilesForSelect.map(profile => {
++                    const available = isUsableChatGPTProfile(profile);
++                    return <option key={profile.id} value={profile.id} disabled={!available}>{profile.email || profile.name || profile.id}{available ? "" : "（需重新授权）"}</option>;
++                  })}
+                 </select>
+               </label>
+-              <button type="button" className="rounded border px-2 py-1" disabled={disabled || !draft || (isSaved && !saving[row.id])} onClick={() => { void save(row.id); }}>{saving[row.id] ? "保存中…" : "保存"}</button>
+-            </div>
+-            {errors[row.id] && <p role="alert" className="mt-1 text-red-700">{errors[row.id]}</p>}
+-          </section>;
+-        })}
+-        <p className="rounded-lg bg-primary/5 p-2 text-text-muted">搜索当前不调用 LLM；不提供搜索模型选择。</p>
+-      </>}
++            </>}
++            <label className="flex min-w-0 items-center gap-2">模型
++              <select
++                aria-label={row.label + " 模型"}
++                className="min-w-0 flex-1 rounded border p-1 bg-card"
++                disabled={disabled || (source === "api"
++                  ? !apiProfile?.available || !modelFor(apiProfile, row.vision)
++                  : !isUsableChatGPTProfile(chatGPTProfile) || (!chatModels.length && !draft?.modelId))}
++                value={draft?.modelId || ""}
++                onChange={event => chooseModel(row.id, event.target.value)}
++              >
++                {draft?.modelId && !(source === "api"
++                  ? modelFor(apiProfile, row.vision) === draft.modelId
++                  : chatModels.some(model => model.id === draft.modelId)) &&
++                  <option value={draft.modelId}>{draft.modelId}{catalog?.loading ? "（后台刷新中）" : "（已保存模型）"}</option>}
++                {source === "api" && apiProfile && modelFor(apiProfile, row.vision) &&
++                  <option value={modelFor(apiProfile, row.vision)}>{modelFor(apiProfile, row.vision)}{row.vision ? " · 支持图片" : " · 文本"}</option>}
++                {source === "api" && !modelFor(apiProfile, row.vision) && <option value="">此配置没有可用模型</option>}
++                {source === "chatgpt" && !chatModels.length && !draft?.modelId &&
++                  <option value="">{catalog?.loading ? "读取可用模型…" : "暂无可用模型"}</option>}
++                {source === "chatgpt" && chatModels.map(model => <option key={model.id} value={model.id}>{model.name}{model.input.includes("image") ? " · 支持图片" : " · 文本"}</option>)}
++              </select>
++            </label>
++            <button
++              type="button"
++              className="self-start rounded border px-2 py-1"
++              disabled={disabled || !draft || !modelIsSupported || (isSaved && !saving[row.id])}
++              onClick={() => { void save(row.id); }}
++            >
++              {saving[row.id] ? "保存中…" : "保存"}
++            </button>
++          </div>
++          {source === "chatgpt" && !chatGPTStatusLoaded && <p role="status" className="mt-1 text-text-muted">正在刷新 ChatGPT 账号状态；API 配置仍可直接选择。</p>}
++          {source === "chatgpt" && !isUsableChatGPTProfile(chatGPTProfile) &&
++            <p role={chatGPTStatusError ? "alert" : "status"} className="mt-1 text-red-700">{chatGPTStatusError || "请先在上方连接并授权一个 ChatGPT 账号。"}</p>}
++          {source === "chatgpt" && catalog?.error && <p role="alert" className="mt-1 text-red-700">ChatGPT 模型读取失败：{catalog.error}</p>}
++          {source === "chatgpt" && row.vision && isUsableChatGPTProfile(chatGPTProfile)
++            && catalog && !catalog.loading && !catalog.error && chatModels.length === 0
++            && <p role="status" className="mt-1 text-amber-700">当前账号没有支持图片的模型，请切换其他账号或选择 API 视觉配置。</p>}
++          {source === "chatgpt" && !row.vision && isUsableChatGPTProfile(chatGPTProfile)
++            && catalog && !catalog.loading && !catalog.error && chatModels.length === 0
++            && <p role="status" className="mt-1 text-amber-700">当前账号没有可用的文本模型，请切换其他账号。</p>}
++          {errors[row.id] && <p role="alert" className="mt-1 text-red-700">{errors[row.id]}</p>}
++        </section>;
++      })}
++      <p className="rounded-lg bg-primary/5 p-2 text-text-muted">搜索当前不调用 LLM；不提供搜索模型选择。</p>
+     </div>
+   </section>;
+ }
+-
+-export function LlmFeaturePreferences({ disabled = false, userId }: { disabled?: boolean; userId: string | null }) {
+-  return <LlmFeaturePreferencesForUser key={userId || "anonymous"} disabled={disabled} userId={userId} />;
+-}
+--- a/lib/llm-preference-client-cache.ts
++++ b/lib/llm-preference-client-cache.ts
+@@ -28,6 +28,14 @@
+ };
+ 
+ export type ChatGPTModelMetadata = { id: string; name: string; input: string[] };
++export type ChatGPTProfileMetadata = {
++  id: string;
++  email: string;
++  name: string;
++  connected: boolean;
++  sharing: boolean;
++  reauthorize: boolean;
++};
+ 
+ export type LlmPreferenceSnapshot = {
+   preferences: LlmPreferenceSelection[];
+@@ -38,7 +46,8 @@
+ 
+ const CACHE_PREFIX = "baby-panel:llm-preferences:v1:";
+ const CHATGPT_MODEL_CACHE_PREFIX = "baby-panel:chatgpt-model-catalog:v1:";
+-const CACHE_PREFIXES = [CACHE_PREFIX, CHATGPT_MODEL_CACHE_PREFIX];
++const CHATGPT_PROFILE_CACHE_PREFIX = "baby-panel:chatgpt-profiles:v1:";
++const CACHE_PREFIXES = [CACHE_PREFIX, CHATGPT_MODEL_CACHE_PREFIX, CHATGPT_PROFILE_CACHE_PREFIX];
+ const FEATURES = new Set<LlmPreferenceFeature>([
+   "chat", "daily_summary", "tips", "record_parse", "nutrition_parse", "search", "growth_ocr", "medical_ocr", "voice",
+ ]);
+@@ -77,6 +86,10 @@
+ 
+ function chatGPTModelCacheKey(userId: string, profileId: string): string {
+   return CHATGPT_MODEL_CACHE_PREFIX + encodeURIComponent(userId) + ":" + encodeURIComponent(profileId);
++}
++
++function chatGPTProfileCacheKey(userId: string): string {
++  return CHATGPT_PROFILE_CACHE_PREFIX + encodeURIComponent(userId);
+ }
+ 
+ function normalizeSelection(value: unknown): LlmPreferenceSelection | null {
+@@ -170,12 +183,77 @@
+     const name = safeString(raw.name, 256);
+     if (!id || !name) continue;
+     const input = Array.isArray(raw.input)
+-      ? raw.input.filter((item): item is string => typeof item === "string").slice(0, 8).map(item => item.slice(0, 64))
++      ? Array.from(new Set(raw.input.filter((item): item is string => item === "text" || item === "image"))).slice(0, 2)
+       : [];
+     models.push({ id, name, input });
+     if (models.length >= 256) break;
+   }
+   return models;
++}
++
++export function normalizeChatGPTModelCatalog(value: unknown): ChatGPTModelMetadata[] | null {
++  return safeChatGPTModels(value);
++}
++
++function safeChatGPTProfiles(value: unknown): ChatGPTProfileMetadata[] | null {
++  if (!Array.isArray(value)) return null;
++  const profiles: ChatGPTProfileMetadata[] = [];
++  for (const raw of value) {
++    if (!isRecord(raw)) continue;
++    const id = safeString(raw.id, 256);
++    if (!id || typeof raw.connected !== "boolean" || typeof raw.sharing !== "boolean") continue;
++    profiles.push({
++      id,
++      email: safeString(raw.email, 256) || "",
++      name: safeString(raw.name, 256) || "",
++      connected: raw.connected,
++      sharing: raw.sharing,
++      reauthorize: typeof raw.reauthorize === "boolean" ? raw.reauthorize : !(raw.connected && raw.sharing),
++    });
++    if (profiles.length >= 128) break;
++  }
++  return profiles;
++}
++
++export function normalizeChatGPTProfileMetadata(value: unknown): ChatGPTProfileMetadata[] | null {
++  return safeChatGPTProfiles(value);
++}
++
++export function readChatGPTProfileMetadata(userIdValue: unknown): ChatGPTProfileMetadata[] | null {
++  const userId = safeOwnerId(userIdValue);
++  const store = storage();
++  if (!userId || !store) return null;
++  const key = chatGPTProfileCacheKey(userId);
++  let raw: string | null;
++  try { raw = store.getItem(key); } catch { return null; }
++  if (!raw) return null;
++  try {
++    const envelope: unknown = JSON.parse(raw);
++    if (!isRecord(envelope) || envelope.schema !== 1 || envelope.ownerId !== userId) throw new Error("invalid profile metadata envelope");
++    const profiles = safeChatGPTProfiles(envelope.profiles);
++    if (!profiles) throw new Error("invalid profile metadata");
++    return profiles;
++  } catch {
++    try { store.removeItem(key); } catch {}
++    return null;
++  }
++}
++
++export function writeChatGPTProfileMetadata(userIdValue: unknown, value: unknown): void {
++  const userId = safeOwnerId(userIdValue);
++  const store = storage();
++  const profiles = safeChatGPTProfiles(value);
++  if (!userId || !store || !profiles) return;
++  try {
++    store.setItem(chatGPTProfileCacheKey(userId), JSON.stringify({ schema: 1, ownerId: userId, profiles }));
++  } catch {}
++}
++
++export function clearChatGPTProfileMetadata(userIdValue: unknown): void {
++  const userId = safeOwnerId(userIdValue);
++  const store = storage();
++  if (!userId || !store) return;
++  try { store.removeItem(chatGPTProfileCacheKey(userId)); } catch {}
+ }
+ 
+ export function readChatGPTModelCatalog(userIdValue: unknown, profileIdValue: unknown): ChatGPTModelMetadata[] | null {
+@@ -224,6 +302,7 @@
+   if (!userId || !store) return;
+   try {
+     store.removeItem(cacheKey(userId));
++    store.removeItem(chatGPTProfileCacheKey(userId));
+     const catalogPrefix = CHATGPT_MODEL_CACHE_PREFIX + encodeURIComponent(userId) + ":";
+     for (let index = store.length - 1; index >= 0; index -= 1) {
+       const key = store.key(index);
+--- a/lib/llm-preferences.ts
++++ b/lib/llm-preferences.ts
+@@ -297,13 +297,13 @@
+   validateOwner(owner);
+   const selection = parseSelection(value);
+   if (selection.source === "chatgpt") {
+-    if (selection.feature !== "chat") {
+-      throw new LlmPreferenceError(400, "chatgpt_chat_only", "ChatGPT plan can only be selected for chat");
+-    }
+     try {
+       const models = await getChatGPTPlan().models(owner, selection.profileId);
+-      if (!models.some((model) => model.id === selection.modelId)) {
+-        throw new LlmPreferenceError(400, "chatgpt_model_unavailable", "The selected ChatGPT model is unavailable");
++      const model = models.find((entry) => entry.id === selection.modelId);
++      const vision = VISION_FEATURES.has(selection.feature);
++      if (!model || !Array.isArray(model.input) || !model.input.includes("text") ||
++          vision && !model.input.includes("image")) {
++        throw new LlmPreferenceError(400, "chatgpt_model_unavailable", "The selected ChatGPT model is unavailable for this feature");
+       }
+     } catch (error) {
+       if (error instanceof LlmPreferenceError) throw error;
+--- a/lib/llm-context.ts
++++ b/lib/llm-context.ts
+@@ -7,6 +7,7 @@
+   getFeatureLlmSelection,
+   validateLlmSelection,
+ } from "./llm-preferences";
++import { AI_CONFIG } from "./config";
+ import {
+   getActiveLlmProfile,
+   getActiveLlmProfileId,
+@@ -44,6 +45,13 @@
+ 
+ export function getCurrentLlmFeatureScope(): LlmFeatureScope | undefined {
+   return featureScope.getStore();
++}
++
++/** Whether the trusted current feature has a usable selected backend. */
++export function hasCurrentLlmConfiguration(): boolean {
++  const selection = featureScope.getStore()?.selection;
++  if (selection?.source === "chatgpt") return true;
++  return Boolean(AI_CONFIG.apiKey);
+ }
+ 
+ /** Safe provenance for the model configured for this feature; actual provider replies may refine it. */
+--- a/lib/llm-provenance.ts
++++ b/lib/llm-provenance.ts
+@@ -1,6 +1,7 @@
+ import { AsyncLocalStorage } from "node:async_hooks";
+ import type { LlmModelInfo } from "@/lib/llm-preferences";
+-import { getCurrentLlmModelInfo } from "@/lib/llm-context";
++import { getCurrentLlmFeatureScope, getCurrentLlmModelInfo } from "@/lib/llm-context";
++import { chatGPTPlanTaskFetch } from "@/lib/chatgpt-plan/task-adapter";
+ 
+ const executions = new AsyncLocalStorage<{ llm: LlmModelInfo | null }>();
+ export function withLlmProvenance<T>(work: () => T): T {
+@@ -16,12 +17,39 @@
+ 
+ /** Record the model sent, then prefer the provider's actual model identifier. */
+ export async function llmFetch(input: string | URL, init: RequestInit): Promise<Response> {
++  const scope = getCurrentLlmFeatureScope();
++  const selected = getCurrentLlmModelInfo();
++  if (scope?.selection?.source === "chatgpt") {
++    const info: LlmModelInfo = {
++      ...selected,
++      source: "chatgpt",
++      provider: "openai",
++      model: scope.selection.modelId,
++      profileId: scope.selection.profileId,
++    };
++    recordLlmModel(info);
++    const response = await chatGPTPlanTaskFetch(input, init, {
++      owner: scope.owner,
++      selection: {
++        source: "chatgpt",
++        profileId: scope.selection.profileId,
++        modelId: scope.selection.modelId,
++      },
++    });
++    if (response.ok && response.headers.get("content-type")?.includes("application/json")) {
++      const payload: unknown = await response.clone().json().catch(() => null);
++      if (payload && typeof payload === "object" && "model" in payload && typeof payload.model === "string" && payload.model.trim()) {
++        recordLlmModel({ ...info, model: payload.model });
++      }
++    }
++    return response;
++  }
++
+   let model = "";
+   try {
+     const body: unknown = typeof init.body === "string" ? JSON.parse(init.body) : null;
+     if (body && typeof body === "object" && "model" in body && typeof body.model === "string") model = body.model;
+   } catch { /* The upstream handler remains responsible for its request body. */ }
+-  const selected = getCurrentLlmModelInfo();
+   const info: LlmModelInfo = {
+     ...selected, source: "api", provider: new URL(input).hostname, model: model || selected?.model || "unknown",
+   };
+--- a/lib/chatgpt-plan/task-adapter.ts
++++ b/lib/chatgpt-plan/task-adapter.ts
+@@ -0,0 +1,302 @@
++import {
++  ChatGPTPlanError,
++  chatGPTPlanFetch,
++  chatGPTPlanModel,
++  planResponseError,
++  type ChatGPTPlan,
++} from "./core.mjs";
++import { getChatGPTPlan } from "./index";
++
++export interface ChatGPTTaskScope {
++  owner: string;
++  selection: {
++    source: "chatgpt";
++    profileId: string;
++    modelId: string;
++  };
++}
++
++export interface ChatGPTTaskAdapterOptions {
++  getPlan?: () => ChatGPTPlan;
++  fetcher?: typeof fetch;
++}
++
++function unavailable(): ChatGPTPlanError {
++  return new ChatGPTPlanError("chatgpt_unavailable");
++}
++
++function isRecord(value: unknown): value is Record<string, unknown> {
++  return value !== null && typeof value === "object" && !Array.isArray(value);
++}
++
++function isAbortSignal(signal: AbortSignal | null | undefined): signal is AbortSignal {
++  return Boolean(signal && typeof signal.aborted === "boolean");
++}
++
++function throwIfAborted(signal: AbortSignal | null | undefined): void {
++  if (!isAbortSignal(signal) || !signal.aborted) return;
++  if (signal.reason instanceof Error) throw signal.reason;
++  throw new DOMException("The operation was aborted", "AbortError");
++}
++
++function normalizeImageUrl(value: unknown): string {
++  if (typeof value !== "string" || value.length === 0 || value.length > 28_000_000) throw unavailable();
++  if (/^data:image\/gif;base64,/i.test(value)) throw unavailable();
++  if (/^data:image\/(?:jpeg|jpg|png|webp|heic|heif);base64,/i.test(value)) {
++    return value.replace(/^data:image\/jpg;/i, "data:image/jpeg;");
++  }
++  try {
++    const url = new URL(value);
++    if (url.protocol === "https:" && !url.username && !url.password) return url.toString();
++  } catch {
++    // Invalid URLs are rejected below.
++  }
++  throw unavailable();
++}
++
++function toResponsesInput(messages: unknown): { input: Array<Record<string, unknown>>; hasImages: boolean } {
++  if (!Array.isArray(messages) || messages.length === 0 || messages.length > 128) throw unavailable();
++  const input: Array<Record<string, unknown>> = [];
++  let hasImages = false;
++
++  for (const raw of messages) {
++    if (!isRecord(raw) || typeof raw.role !== "string") throw unavailable();
++    const role = raw.role;
++    // Existing raw feature tasks send only system/developer instructions and user content.
++    // Reject assistant history until its distinct Responses output_text input contract is mapped.
++    if (role !== "system" && role !== "developer" && role !== "user") throw unavailable();
++
++    const parts: Array<Record<string, unknown>> = [];
++    if (typeof raw.content === "string") {
++      parts.push({ type: "input_text", text: raw.content });
++    } else if (Array.isArray(raw.content)) {
++      for (const rawPart of raw.content) {
++        if (!isRecord(rawPart)) throw unavailable();
++        if (rawPart.type === "text" && typeof rawPart.text === "string") {
++          parts.push({ type: "input_text", text: rawPart.text });
++          continue;
++        }
++        if (rawPart.type === "image_url") {
++          const image = typeof rawPart.image_url === "string"
++            ? rawPart.image_url
++            : isRecord(rawPart.image_url) ? rawPart.image_url.url : undefined;
++          parts.push({ type: "input_image", image_url: normalizeImageUrl(image) });
++          hasImages = true;
++          continue;
++        }
++        throw unavailable();
++      }
++    } else {
++      throw unavailable();
++    }
++
++    if (parts.length === 0) throw unavailable();
++    input.push({ role, content: parts });
++  }
++
++  return { input, hasImages };
++}
++
++function toResponsesPayload(body: Record<string, unknown>, modelId: string): {
++  payload: Record<string, unknown>;
++  hasImages: boolean;
++} {
++  const converted = toResponsesInput(body.messages);
++  const payload: Record<string, unknown> = {
++    model: modelId,
++    input: converted.input,
++  };
++
++  if (body.response_format !== undefined) {
++    const responseFormat = body.response_format;
++    if (!isRecord(responseFormat)) throw unavailable();
++    if (responseFormat.type === "json_object") {
++      payload.text = { format: { type: "json_object" } };
++    } else if (responseFormat.type !== "text") {
++      throw unavailable();
++    }
++  }
++
++  return { payload, hasImages: converted.hasImages };
++}
++
++function parseSseFrame(frame: string): unknown | undefined {
++  const data = frame
++    .split("\n")
++    .filter((line) => line.startsWith("data:"))
++    .map((line) => line.slice(5).trimStart())
++    .join("\n");
++  if (!data || data === "[DONE]") return undefined;
++  try {
++    return JSON.parse(data);
++  } catch {
++    throw unavailable();
++  }
++}
++
++async function readCompletedResponse(response: Response, signal: AbortSignal | null | undefined): Promise<Record<string, unknown>> {
++  if (!response.body) throw unavailable();
++  const reader = response.body.getReader();
++  const decoder = new TextDecoder();
++  let buffer = "";
++  let completed: Record<string, unknown> | undefined;
++
++  const handleFrame = (frame: string) => {
++    const event = parseSseFrame(frame);
++    if (!isRecord(event)) return;
++    if (event.type === "response.failed" || event.type === "response.incomplete" || event.type === "error") {
++      throw new ChatGPTPlanError(planResponseError(0, event.response || event));
++    }
++    if (event.type === "response.completed") {
++      if (completed || !isRecord(event.response) ||
++          event.response.status !== undefined && event.response.status !== "completed") {
++        throw unavailable();
++      }
++      completed = event.response;
++    } else if (completed) {
++      throw unavailable();
++    }
++  };
++
++  try {
++    while (true) {
++      throwIfAborted(signal);
++      const { done, value } = await reader.read();
++      if (done) break;
++      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
++      if (buffer.length > 1_048_576) throw unavailable();
++      let boundary = buffer.indexOf("\n\n");
++      while (boundary >= 0) {
++        handleFrame(buffer.slice(0, boundary));
++        buffer = buffer.slice(boundary + 2);
++        boundary = buffer.indexOf("\n\n");
++      }
++    }
++    buffer += decoder.decode();
++    if (buffer.trim()) handleFrame(buffer);
++  } catch (error) {
++    await reader.cancel(error).catch(() => {});
++    throw error;
++  } finally {
++    reader.releaseLock();
++  }
++
++  throwIfAborted(signal);
++  if (!completed) throw unavailable();
++  return completed;
++}
++
++function responseText(response: Record<string, unknown>): string {
++  if (response.status !== undefined && response.status !== "completed") throw unavailable();
++  if (Array.isArray(response.output)) {
++    const text: string[] = [];
++    for (const item of response.output) {
++      if (!isRecord(item)) throw unavailable();
++      // Reasoning is metadata; any tool call, refusal, image, or other output type
++      // means this feature has not received a plain text task result.
++      if (item.type === "reasoning") continue;
++      if (item.type !== "message" || item.role !== undefined && item.role !== "assistant" ||
++          !Array.isArray(item.content) || item.content.length === 0) {
++        throw unavailable();
++      }
++      for (const part of item.content) {
++        if (!isRecord(part) || part.type !== "output_text" || typeof part.text !== "string") throw unavailable();
++        text.push(part.text);
++      }
++    }
++    const output = text.join("");
++    if (output) return output;
++  }
++  if (typeof response.output_text === "string") return response.output_text;
++  return "";
++}
++
++function safeTokenCount(value: unknown): number | undefined {
++  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
++}
++
++function toChatCompletion(response: Record<string, unknown>, selectedModel: string): Response {
++  const content = responseText(response);
++  if (!content.trim()) throw unavailable();
++
++  const usage = isRecord(response.usage) ? response.usage : undefined;
++  const promptTokens = safeTokenCount(usage?.input_tokens);
++  const completionTokens = safeTokenCount(usage?.output_tokens);
++  const model = typeof response.model === "string" && response.model.trim()
++    ? response.model
++    : selectedModel;
++  const body = {
++    id: typeof response.id === "string" ? response.id : undefined,
++    object: "chat.completion",
++    model,
++    choices: [{ index: 0, message: { role: "assistant", content }, finish_reason: "stop" }],
++    ...(promptTokens !== undefined || completionTokens !== undefined
++      ? { usage: {
++          ...(promptTokens !== undefined ? { prompt_tokens: promptTokens } : {}),
++          ...(completionTokens !== undefined ? { completion_tokens: completionTokens } : {}),
++          ...(promptTokens !== undefined && completionTokens !== undefined
++            ? { total_tokens: promptTokens + completionTokens }
++            : {}),
++        } }
++      : {}),
++  };
++  return new Response(JSON.stringify(body), {
++    status: 200,
++    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" },
++  });
++}
++
++/** Convert one trusted feature request to Responses API without carrying API-profile headers. */
++export function createChatGPTTaskAdapter(options: ChatGPTTaskAdapterOptions = {}) {
++  const getPlan = options.getPlan || getChatGPTPlan;
++  const providerFetch = options.fetcher || ((input, init) => fetch(input, init));
++
++  return async function chatGPTPlanTaskFetch(
++    _input: string | URL,
++    init: RequestInit,
++    scope: ChatGPTTaskScope,
++  ): Promise<Response> {
++    if (!scope?.owner || scope.selection?.source !== "chatgpt" ||
++        !scope.selection.profileId || !scope.selection.modelId ||
++        (init.method || "GET").toUpperCase() !== "POST" ||
++        typeof init.body !== "string") {
++      throw unavailable();
++    }
++    throwIfAborted(init.signal);
++
++    let requestBody: unknown;
++    try {
++      requestBody = JSON.parse(init.body);
++    } catch {
++      throw unavailable();
++    }
++    if (!isRecord(requestBody)) throw unavailable();
++
++    const { payload, hasImages } = toResponsesPayload(requestBody, scope.selection.modelId);
++    const plan = getPlan();
++    const models = await plan.models(scope.owner, scope.selection.profileId);
++    const model = models.find((entry) => entry.id === scope.selection.modelId);
++    if (!model || !Array.isArray(model.input) || !model.input.includes("text") ||
++        hasImages && !model.input.includes("image")) {
++      throw new ChatGPTPlanError("chatgpt_model_unavailable");
++    }
++
++    const fetcher = chatGPTPlanFetch(plan, scope.owner, scope.selection.profileId, {
++      fetcher: providerFetch,
++    });
++    const responsesModel = chatGPTPlanModel(scope.selection.modelId);
++    const upstream = await fetcher(responsesModel.baseUrl + "/responses", {
++      method: "POST",
++      headers: { "Content-Type": "application/json", Accept: "text/event-stream" },
++      body: JSON.stringify(payload),
++      signal: init.signal,
++      redirect: "error",
++    });
++
++    if (!upstream.ok) return upstream;
++    const completed = await readCompletedResponse(upstream, init.signal);
++    return toChatCompletion(completed, scope.selection.modelId);
++  };
++}
++
++export const chatGPTPlanTaskFetch = createChatGPTTaskAdapter();
+--- a/lib/chatgpt-plan/core.d.mts
++++ b/lib/chatgpt-plan/core.d.mts
+@@ -11,6 +11,7 @@
+   close(): Promise<void>;
+ }
+ export function planErrorMessage(error: unknown): string;
++export function planResponseError(status: number, data: unknown): string;
+ export function chatGPTPlanModel(id: string, input?: string[]): any;
+ export function chatGPTPlanFetch(plan: ChatGPTPlan, owner: string, profileId: string, options?: { fetcher?: typeof fetch; onError?: (code: string) => void }): typeof fetch;
+ export function chatGPTPlanPayload(payload: Record<string, unknown>): Record<string, unknown>;
+--- a/lib/ai-daily-summary.ts
++++ b/lib/ai-daily-summary.ts
+@@ -1,4 +1,4 @@
+-import { getCurrentLlmCacheKey } from "@/lib/llm-context";
++import { getCurrentLlmCacheKey, getCurrentLlmFeatureScope, hasCurrentLlmConfiguration } from "@/lib/llm-context";
+ import { llmFetch, actualLlmModel } from "@/lib/llm-provenance";
+ import { prisma } from "@/lib/prisma";
+ import {
+@@ -622,17 +622,31 @@
+ interface CandidateProfile {
+   name: string;
+   baseUrl: string;
+-  apiKey: string;
+   model: string;
+   headers: Record<string, string>;
+   completionExtras?: Record<string, unknown>;
+ }
+ 
+ function resolveCandidateProfiles(): CandidateProfile[] {
+-  return AI_CONFIG.baseUrl && AI_CONFIG.apiKey ? [{
+-    name: "selected", baseUrl: AI_CONFIG.baseUrl.replace(/\/+$/, ""), apiKey: AI_CONFIG.apiKey,
+-    model: AI_CONFIG.model, headers: AI_CONFIG.headers, completionExtras: AI_CONFIG.completionExtras,
+-  }] : [];
++  const scope = getCurrentLlmFeatureScope();
++  if (scope?.selection?.source === "chatgpt") {
++    return [{
++      name: "chatgpt",
++      baseUrl: AI_CONFIG.baseUrl.replace(/\/+$/, ""),
++      model: scope.selection.modelId,
++      headers: { "Content-Type": "application/json" },
++      completionExtras: {},
++    }];
++  }
++
++  if (!hasCurrentLlmConfiguration() || !AI_CONFIG.baseUrl) return [];
++  return [{
++    name: "selected",
++    baseUrl: AI_CONFIG.baseUrl.replace(/\/+$/, ""),
++    model: AI_CONFIG.model,
++    headers: AI_CONFIG.headers,
++    completionExtras: AI_CONFIG.completionExtras,
++  }];
+ }
+ 
+ export const summaryMemoryCache = new Map<string, { summary: AiDailySummaryResult; timestamp: number }>();
+@@ -729,7 +743,7 @@
+ 
+   // GET uses getDailySummary and never reaches this function. For explicit POST
+   // requests, fail clearly when AI is unavailable instead of presenting rules as AI.
+-  if (!AI_CONFIG.apiKey) {
++  if (!hasCurrentLlmConfiguration()) {
+     if (options?.requireAi) throw new AiDailySummaryUnavailableError();
+     return curatedFallback;
+   }
+@@ -845,9 +859,10 @@
+   ]
+ }`;
+ 
++  const chatGPTSelected = getCurrentLlmFeatureScope()?.selection?.source === "chatgpt";
+   const candidates = resolveCandidateProfiles();
+   if (candidates.length === 0) {
+-    if (options?.requireAi) throw new AiDailySummaryUnavailableError();
++    if (options?.requireAi || chatGPTSelected) throw new AiDailySummaryUnavailableError();
+     console.warn("[AI Daily Summary] No valid AI credentials configured, returning curated fallback.");
+     return curatedFallback;
+   }
+@@ -916,7 +931,7 @@
+   }
+ 
+   if (!parsed) {
+-    if (options?.requireAi) throw new AiDailySummaryUnavailableError();
++    if (options?.requireAi || chatGPTSelected) throw new AiDailySummaryUnavailableError();
+     console.warn("[AI Daily Summary] All LLM candidate profiles failed. Falling back to curated rule-based summary.");
+     return curatedFallback;
+   }
+--- a/lib/ai-tips.ts
++++ b/lib/ai-tips.ts
+@@ -1,4 +1,5 @@
+ import { llmFetch, recordLlmModel } from "@/lib/llm-provenance";
++import { getCurrentLlmFeatureScope, hasCurrentLlmConfiguration } from "@/lib/llm-context";
+ import { prisma } from "@/lib/prisma";
+ import { calculateAge } from "@/lib/age";
+ import { AI_CONFIG } from "@/lib/config";
+@@ -69,8 +70,10 @@
+   const nickname = baby.nickname || "宝宝";
+   const genderWord = baby.gender === "male" ? "男" : "女";
+ 
+-  // If no AI API key is configured, return professional curated pediatric tips directly
+-  if (!AI_CONFIG.apiKey) {
++  const chatGPTSelected = getCurrentLlmFeatureScope()?.selection?.source === "chatgpt";
++
++  // Preserve curated tips when no backend is configured; a selected ChatGPT account is a valid backend.
++  if (!hasCurrentLlmConfiguration()) {
+     recordLlmModel(null);
+     return getCuratedTips(ageMonths, nickname, genderWord);
+   }
+@@ -115,7 +118,8 @@
+     if (!res.ok) {
+       console.warn(`AI API returned status ${res.status}, falling back to curated tips.`);
+       recordLlmModel(null);
+-    return getCuratedTips(ageMonths, nickname, genderWord);
++      if (chatGPTSelected) throw new Error("ChatGPT tips model is unavailable");
++      return getCuratedTips(ageMonths, nickname, genderWord);
+     }
+ 
+     const data = await res.json();
+@@ -146,10 +150,12 @@
+     }
+ 
+     recordLlmModel(null);
++    if (chatGPTSelected) throw new Error("ChatGPT tips model returned no usable suggestions");
+     return getCuratedTips(ageMonths, nickname, genderWord);
+   } catch (err) {
+     console.warn("AI API call failed, using curated pediatric tips:", err);
+     recordLlmModel(null);
++    if (chatGPTSelected) throw err;
+     return getCuratedTips(ageMonths, nickname, genderWord);
+   }
+ }
+--- a/app/api/ai/parse-record/route.ts
++++ b/app/api/ai/parse-record/route.ts
+@@ -1,4 +1,5 @@
+ import { llmFetch } from "@/lib/llm-provenance";
++import { hasCurrentLlmConfiguration } from "@/lib/llm-context";
+ import { llmRoute } from "@/lib/llm-route";
+ import { NextResponse } from "next/server";
+ import { requireAuth, requireBaby } from "@/lib/api-helpers";
+@@ -50,7 +51,7 @@
+     );
+   }
+ 
+-  if (!AI_CONFIG.apiKey) {
++  if (!hasCurrentLlmConfiguration()) {
+     return NextResponse.json({ error: "未配置大模型，无法整理语音记录" }, { status: 503 });
+   }
+ 
+--- a/app/api/medical/ocr/route.ts
++++ b/app/api/medical/ocr/route.ts
+@@ -1,5 +1,6 @@
+ import { llmFetch, actualLlmModel } from "@/lib/llm-provenance";
+ import { llmRoute } from "@/lib/llm-route";
++import { getCurrentLlmFeatureScope } from "@/lib/llm-context";
+ import { NextResponse } from "next/server";
+ import { writeFile, mkdir } from "fs/promises";
+ import path from "path";
+@@ -314,7 +315,8 @@
+     try {
+       data = await fetchOnce(true);
+     } catch (e: any) {
+-      if (e?.status && e.status < 500 && e.status !== 408) {
++      const chatGPTSelected = getCurrentLlmFeatureScope()?.selection?.source === "chatgpt";
++      if (e?.status && e.status < 500 && e.status !== 408 && !chatGPTSelected) {
+         data = await fetchOnce(false);
+       } else {
+         throw e;
+--- a/app/api/agent/voice/route.ts
++++ b/app/api/agent/voice/route.ts
+@@ -1,4 +1,5 @@
+-import { withLlmFeature, getCurrentLlmModelInfo } from "@/lib/llm-context";
++import { withLlmFeature, getCurrentLlmModelInfo, getCurrentLlmFeatureScope } from "@/lib/llm-context";
++import { createChatGPTBackend, ChatGPTPlanError, planErrorMessage } from "@/lib/chatgpt-plan";
+ import { actualLlmModel, recordLlmModel, withLlmProvenance } from "@/lib/llm-provenance";
+ import { NextResponse } from "next/server";
+ import { prisma } from "@/lib/prisma";
+@@ -303,7 +304,12 @@
+         ? Boolean(body.asyncPush)
+         : process.env.VOICE_ASYNC_PUSH !== "false";
+ 
+-    if (!getTestMockStreamFn() && !createLlmBackend().getApiKey()) {
++    const selection = getCurrentLlmFeatureScope()?.selection;
++    const subscriptionBackend = selection?.source === "chatgpt"
++      ? await createChatGPTBackend(user.id, selection.profileId, selection.modelId)
++      : undefined;
++    const configured = subscriptionBackend ? undefined : createLlmBackend(selection?.source === "api" ? "opencode" : undefined);
++    if (!subscriptionBackend && !getTestMockStreamFn() && !configured?.getApiKey()) {
+       return NextResponse.json(
+         { success: false, error: "未配置 AI 服务 API Key，无法使用语音助手" },
+         { status: 503 }
+@@ -324,11 +330,10 @@
+       familyId: principal.familyId || baby.familyId,
+     });
+ 
+-    const configured = createLlmBackend();
+-    const backendSession = {
+-      model: configured.model,
+-      streamFn: configured.models.streamSimple.bind(configured.models),
+-      getApiKey: async () => configured.getApiKey() || "",
++    const backendSession = subscriptionBackend ?? {
++      model: configured!.model,
++      streamFn: configured!.models.streamSimple.bind(configured!.models),
++      getApiKey: async () => configured!.getApiKey() || "",
+     };
+ 
+     // 3. Execute agent loop (Sync mode vs Configurable Timeout-Race mode)
+@@ -473,6 +478,9 @@
+     });
+     }));
+   } catch (error: any) {
++    if (error instanceof ChatGPTPlanError) {
++      return NextResponse.json({ success: false, error: planErrorMessage(error), code: error.code }, { status: 503 });
++    }
+     console.error("POST /api/agent/voice error:", error);
+     return NextResponse.json(
+       { success: false, error: error?.message || "服务器内部错误，请稍后重试" },
+--- a/tests/unit/llm-preferences-ui.test.mjs
++++ b/tests/unit/llm-preferences-ui.test.mjs
+@@ -146,6 +146,10 @@
+     let activeUser = 'test_user_alpha';
+     let holdChatModels = true;
+     let chatModelCalls = 0;
++    let holdChatStatus = true;
++    let chatStatusHeld = false;
++    let chatStatusCompleted = false;
++    const chatStatusGate = deferred();
+     let chatModelsHeld = false;
+     let alphaCatalogRefreshHeld = false;
+     let betaCatalogRefreshHeld = false;
+@@ -217,11 +221,21 @@
+         if (modelOwner === 'test_user_alpha' && requestNumber >= 3) alphaCatalogRefreshCompleted += 1;
+         return;
+       }
++      if (holdChatStatus && !chatStatusHeld) {
++        chatStatusHeld = true;
++        await chatStatusGate.promise;
++      }
+       try {
+         await route.fulfill(json({
+-          profiles: [{ id: activeUser === 'test_user_beta' ? 'test_chat_beta' : 'test_chat_alpha', email: `${activeUser}@example.invalid`, name: 'Test account', connected: true, sharing: true }],
++          profiles: activeUser === 'test_user_beta'
++            ? [{ id: 'test_chat_beta', email: 'test_user_beta@example.invalid', name: 'Test account beta', connected: true, sharing: true, reauthorize: false }]
++            : [
++              { id: 'test_chat_alpha', email: 'test_user_alpha@example.invalid', name: 'Test account alpha', connected: true, sharing: true, reauthorize: false },
++              { id: 'test_chat_alpha_secondary', email: 'test_user_alpha_second@example.invalid', name: 'Test account alpha second', connected: true, sharing: true, reauthorize: false },
++            ],
+           pending: [],
+         }));
++        chatStatusCompleted = true;
+       } catch {}
+     });
+ 
+@@ -232,6 +246,18 @@
+     await page.getByLabel('聊天模型来源', { exact: true }).waitFor();
+     await page.getByLabel('每日日报 API 配置', { exact: true }).waitFor();
+     await waitForFlag(() => chatModelsHeld, 'ChatGPT models request to hang');
++    await waitForFlag(() => chatStatusHeld, 'ChatGPT account status request to hang');
++    assert.equal(prefsGetLog.length, 1, 'settings shares a single preferences request with feature rows');
++    const tipsRow = page.getByRole('region', { name: '育儿建议', exact: true });
++    await tipsRow.getByLabel('育儿建议 API 配置', { exact: true }).selectOption('test_api_beta');
++    await tipsRow.getByRole('button', { name: '保存', exact: true }).click();
++    await waitForFlag(() => putLog.some(item => item.body.feature === 'tips'), 'API feature save while ChatGPT status and catalog are pending');
++    assert.deepEqual(putLog.find(item => item.body.feature === 'tips').body, {
++      feature: 'tips', source: 'api', profileId: 'test_api_beta', modelId: 'test-beta-text',
++    });
++    chatStatusGate.resolve();
++    holdChatStatus = false;
++    await waitForFlag(() => chatStatusCompleted, 'ChatGPT account status refresh');
+     const source = page.getByLabel('聊天模型来源', { exact: true });
+     assert.equal(await source.isEnabled(), true, 'ChatGPT model loading must not disable source selection');
+     const firstVisitModel = page.getByLabel('ChatGPT 模型', { exact: true });
+@@ -265,12 +291,55 @@
+     await dailySave.click();
+     await waitForFlag(() => firstFeatureSaveHeld, 'first feature preference save');
+     await dailyProfile.selectOption('test_api_alpha');
+-    await dailySave.click();
+     featureSaveGate.resolve();
+     await waitForFlag(() => putLog.filter(item => item.body.feature === 'daily_summary').length >= 2, 'latest feature preference save');
+     assert.equal(putLog.filter(item => item.body.feature === 'daily_summary').at(-1).body.profileId, 'test_api_alpha');
+     await featureDetails.getByText('已保存', { exact: true }).first().waitFor();
+     holdFirstFeatureSave = false;
++
++    const featureModelSelections = [
++      { label: '每日日报', feature: 'daily_summary', vision: false, model: 'test_gpt_alpha', profileId: 'test_chat_alpha' },
++      { label: '育儿建议', feature: 'tips', vision: false, model: 'test_gpt_alpha', profileId: 'test_chat_alpha' },
++      { label: '记录解析', feature: 'record_parse', vision: false, model: 'test_gpt_alpha', profileId: 'test_chat_alpha' },
++      { label: '营养识别', feature: 'nutrition_parse', vision: true, model: 'test_gpt_beta', profileId: 'test_chat_alpha' },
++      { label: '生长记录 OCR', feature: 'growth_ocr', vision: true, model: 'test_gpt_beta', profileId: 'test_chat_alpha' },
++      { label: '医疗单据 OCR', feature: 'medical_ocr', vision: true, model: 'test_gpt_beta', profileId: 'test_chat_alpha' },
++      { label: '语音记录整理', feature: 'voice', vision: false, model: 'test_gpt_alpha', profileId: 'test_chat_alpha_secondary' },
++    ];
++    for (const item of featureModelSelections) {
++      const row = page.getByRole('region', { name: item.label, exact: true });
++      await row.getByLabel(item.label + ' 模型来源', { exact: true }).selectOption('chatgpt');
++      await row.getByLabel(item.label + ' ChatGPT 账号', { exact: true }).selectOption(item.profileId);
++      const modelSelect = row.getByLabel(item.label + ' 模型', { exact: true });
++      await page.waitForFunction(label => {
++        const select = document.querySelector('[aria-label="' + label + ' 模型"]');
++        return select && Array.from(select.options).some(option => option.value === 'test_gpt_alpha' || option.value === 'test_gpt_beta');
++      }, item.label);
++      const allowedOptions = await modelSelect.locator('option').evaluateAll(options => options.map(option => option.value).filter(Boolean));
++      assert.deepEqual(
++        allowedOptions,
++        item.vision ? ['test_gpt_beta'] : ['test_gpt_alpha', 'test_gpt_beta'],
++        item.vision ? item.label + ' must only offer image-capable GPT models' : item.label + ' must offer text-capable GPT models',
++      );
++      await modelSelect.selectOption(item.model);
++      await row.getByRole('button', { name: '保存', exact: true }).click();
++      await waitForFlag(() => putLog.some(entry => entry.owner === 'test_user_alpha'
++        && entry.body.feature === item.feature && entry.body.source === 'chatgpt' && entry.body.modelId === item.model), item.feature + ' ChatGPT preference save');
++      const saved = putLog.filter(entry => entry.owner === 'test_user_alpha' && entry.body.feature === item.feature).at(-1).body;
++      assert.deepEqual(Object.keys(saved).sort(), ['feature', 'modelId', 'profileId', 'source']);
++      assert.deepEqual(saved, { feature: item.feature, source: 'chatgpt', profileId: item.profileId, modelId: item.model });
++    }
++
++    await page.setViewportSize({ width: 320, height: 850 });
++    const hasHorizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
++    assert.equal(hasHorizontalOverflow, false, 'AI model settings must fit a 320px viewport');
++    await page.setViewportSize({ width: 1000, height: 900 });
++
++    const dailySummaryRow = page.getByRole('region', { name: '每日日报', exact: true });
++    await dailySummaryRow.getByLabel('每日日报 模型来源', { exact: true }).selectOption('api');
++    await dailySummaryRow.getByLabel('每日日报 API 配置', { exact: true }).selectOption('test_api_alpha');
++    await dailySummaryRow.getByRole('button', { name: '保存', exact: true }).click();
++    await waitForFlag(() => putLog.filter(item => item.owner === 'test_user_alpha' && item.body.feature === 'daily_summary').at(-1)?.body.source === 'api', 'restore daily summary to API');
+ 
+     const cachedJson = await page.evaluate(() => Object.keys(sessionStorage)
+       .filter(key => key.startsWith('baby-panel:llm-preferences:v1:'))
+@@ -287,6 +356,7 @@
+     await page.reload();
+     await waitForFlag(() => alphaPreferencesGetHeld, 'pending alpha preferences refresh');
+     await waitForFlag(() => alphaCatalogRefreshHeld, 'pending cached ChatGPT model refresh');
++    const heldCatalogCalls = chatModelCalls;
+     assert.equal(await page.getByLabel('聊天模型来源', { exact: true }).inputValue(), 'chatgpt');
+     const reopenedModel = page.getByLabel('ChatGPT 模型', { exact: true });
+     assert.equal(await reopenedModel.isEnabled(), true, 'cached catalog remains selectable while the background refresh is pending');
+@@ -297,12 +367,13 @@
+     await source.selectOption('api');
+     await page.waitForFunction(() => document.querySelector('[aria-label="聊天模型来源"]')?.value === 'api');
+     await source.selectOption('chatgpt');
+-    await waitForFlag(() => chatModelCalls >= 4, 'second held alpha catalog request');
++    await waitForFlag(() => chatModelCalls >= 3, 'cached alpha catalog refresh remains pending');
++    assert.equal(chatModelCalls, heldCatalogCalls, 'the in-flight catalog request is shared instead of starting a duplicate request');
+     await reopenedModel.selectOption('test_gpt_beta');
+     await waitForFlag(() => putLog.filter(item => item.body.feature === 'chat').length >= 5, 'new cached ChatGPT model save');
+     assert.equal(putLog.filter(item => item.body.feature === 'chat').at(-1).body.modelId, 'test_gpt_beta');
+     alphaCatalogRefreshGate.resolve();
+-    await waitForFlag(() => alphaCatalogRefreshCompleted >= 2, 'late alpha catalog responses');
++    await waitForFlag(() => alphaCatalogRefreshCompleted >= 1, 'late alpha catalog response');
+     await page.getByText('使用 ChatGPT 套餐额度，与其他应用共享用量上限。', { exact: true }).waitFor();
+     assert.equal(await reopenedModel.inputValue(), 'test_gpt_beta', 'late catalog response must not replace the locally selected model');
+     assert.equal(putLog.filter(item => item.body.feature === 'chat').at(-1).body.modelId, 'test_gpt_beta', 'late catalog response must not persist an older model');
+@@ -316,6 +387,8 @@
+     assert.equal(await page.getByLabel('聊天模型来源', { exact: true }).inputValue(), 'api');
+     let catalogKeys = await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('baby-panel:chatgpt-model-catalog:v1:')));
+     assert.deepEqual(catalogKeys, [], 'switching users must clear alpha ChatGPT catalog metadata');
++    const profileCacheKeys = await page.evaluate(() => Object.keys(sessionStorage).filter(key => key.startsWith('baby-panel:chatgpt-profiles:v1:')));
++    assert.deepEqual(profileCacheKeys, ['baby-panel:chatgpt-profiles:v1:test_user_beta'], 'switching users must clear alpha ChatGPT account metadata and keep only beta metadata');
+     await page.getByLabel('聊天模型来源', { exact: true }).selectOption('chatgpt');
+     await waitForFlag(() => betaCatalogRefreshHeld, 'beta model catalog request');
+     assert.equal(await page.getByLabel('ChatGPT 账号', { exact: true }).inputValue(), 'test_chat_beta');
+--- a/tests/unit/chatgpt-plan-task-adapter.test.ts
++++ b/tests/unit/chatgpt-plan-task-adapter.test.ts
+@@ -0,0 +1,427 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { createRequire } from "node:module";
++import { readFileSync } from "node:fs";
++import vm from "node:vm";
++import { transformSync } from "esbuild";
++import type { ChatGPTPlan } from "../../lib/chatgpt-plan/core.mjs";
++import { ChatGPTPlanError } from "../../lib/chatgpt-plan/core.mjs";
++import { createChatGPTTaskAdapter, type ChatGPTTaskScope } from "../../lib/chatgpt-plan/task-adapter";
++
++const require = createRequire(import.meta.url);
++const encoder = new TextEncoder();
++
++function sse(...events: unknown[]): Response {
++  const body = events.map((event) => {
++    const type = (event as { type?: string }).type || "message";
++    return "event: " + type + "\ndata: " + JSON.stringify(event) + "\n\n";
++  }).join("");
++  return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
++}
++
++function completedResponse(text: string, model = "test_gpt_actual") {
++  return {
++    type: "response.completed",
++    response: {
++      id: "resp_test",
++      status: "completed",
++      model,
++      output_text: text,
++      usage: { input_tokens: 11, output_tokens: 7 },
++    },
++  };
++}
++
++function taskScope(owner: string, profileId: string, modelId: string): ChatGPTTaskScope {
++  return { owner, selection: { source: "chatgpt", profileId, modelId } };
++}
++
++function requestBody(messages: unknown[], extras: Record<string, unknown> = {}) {
++  return JSON.stringify({
++    model: "test_untrusted_api_model",
++    messages,
++    ...extras,
++  });
++}
++
++function fakePlan(
++  catalogs: Record<string, Array<{ id: string; input?: string[] }>>,
++  tokens: Record<string, string>,
++  calls: { models: Array<[string, string]>; access: Array<[string, string]> },
++): ChatGPTPlan {
++  const plan = {
++    async models(owner: string, profileId: string) {
++      calls.models.push([owner, profileId]);
++      return catalogs[owner + ":" + profileId] || [];
++    },
++    async access(owner: string, profileId: string) {
++      calls.access.push([owner, profileId]);
++      const token = tokens[owner + ":" + profileId];
++      if (!token) throw new ChatGPTPlanError("chatgpt_not_connected");
++      return token;
++    },
++  };
++  return plan as unknown as ChatGPTPlan;
++}
++
++test("uses owner-scoped ChatGPT models for text and JSON image tasks without API-profile headers", async () => {
++  const calls = { models: [] as Array<[string, string]>, access: [] as Array<[string, string]> };
++  const catalogs = {
++    "test_user_alpha:test_profile_alpha": [{ id: "test_gpt_alpha", input: ["text", "image"] }],
++    "test_user_beta:test_profile_beta": [{ id: "test_gpt_beta", input: ["text", "image"] }],
++  };
++  const plan = fakePlan(catalogs, {
++    "test_user_alpha:test_profile_alpha": "test_plan_token_alpha",
++    "test_user_beta:test_profile_beta": "test_plan_token_beta",
++  }, calls);
++  const providerCalls: Array<{ ownerToken: string | null; payload: Record<string, any>; headers: Headers }> = [];
++  const adapter = createChatGPTTaskAdapter({
++    getPlan: () => plan,
++    fetcher: async (input, init) => {
++      assert.equal(String(input), "https://api.openai.com/v1/responses");
++      const headers = new Headers(init?.headers);
++      const payload = JSON.parse(String(init?.body)) as Record<string, any>;
++      providerCalls.push({ ownerToken: headers.get("authorization"), payload, headers });
++      return sse(completedResponse(payload.model === "test_gpt_alpha" ? '{"result":"alpha"}' : '{"result":"beta"}'));
++    },
++  });
++
++  const apiHeaders = {
++    Authorization: "Bearer test_fake_api_profile_key",
++    "X-API-Key": "test_fake_api_profile_key",
++    "X-Profile-Secret": "test_fake_profile_secret",
++  };
++  const alpha = await adapter("https://ignored.invalid/chat/completions", {
++    method: "POST",
++    headers: apiHeaders,
++    body: requestBody([
++      { role: "system", content: "Return JSON." },
++      {
++        role: "user",
++        content: [
++          { type: "text", text: "Read this test label." },
++          { type: "image_url", image_url: { url: "data:image/png;base64,dGVzdA==" } },
++        ],
++      },
++    ], { response_format: { type: "json_object" } }),
++  }, taskScope("test_user_alpha", "test_profile_alpha", "test_gpt_alpha"));
++
++  const beta = await adapter("https://ignored.invalid/chat/completions", {
++    method: "POST",
++    headers: apiHeaders,
++    body: requestBody([{ role: "user", content: "Reply with one sentence." }]),
++  }, taskScope("test_user_beta", "test_profile_beta", "test_gpt_beta"));
++
++  assert.equal(alpha.status, 200);
++  assert.equal(beta.status, 200);
++  const alphaResult = await alpha.json();
++  const betaResult = await beta.json();
++  assert.equal(alphaResult.choices[0].message.content, '{"result":"alpha"}');
++  assert.equal(betaResult.choices[0].message.content, '{"result":"beta"}');
++  assert.equal(alphaResult.model, "test_gpt_actual");
++  assert.equal(alphaResult.usage.total_tokens, 18);
++
++  assert.deepEqual(calls.models, [
++    ["test_user_alpha", "test_profile_alpha"],
++    ["test_user_beta", "test_profile_beta"],
++  ]);
++  assert.deepEqual(calls.access, [
++    ["test_user_alpha", "test_profile_alpha"],
++    ["test_user_beta", "test_profile_beta"],
++  ]);
++  assert.equal(providerCalls[0].ownerToken, "Bearer test_plan_token_alpha");
++  assert.equal(providerCalls[1].ownerToken, "Bearer test_plan_token_beta");
++  assert.equal(providerCalls[0].payload.model, "test_gpt_alpha");
++  assert.equal(providerCalls[1].payload.model, "test_gpt_beta");
++  assert.equal(providerCalls[0].payload.store, false);
++  assert.equal(providerCalls[0].payload.stream, true);
++  assert.deepEqual(providerCalls[0].payload.text, { format: { type: "json_object" } });
++  assert.equal(providerCalls[0].payload.response_format, undefined);
++  assert.equal(providerCalls[0].payload.input[0].role, "developer");
++  assert.equal(providerCalls[0].payload.input[0].content[0].type, "input_text");
++  assert.equal(providerCalls[0].payload.input[1].content[1].type, "input_image");
++  assert.equal(providerCalls[0].payload.input[1].content[1].image_url, "data:image/png;base64,dGVzdA==");
++  assert.equal(providerCalls[1].payload.input[0].content[0].type, "input_text");
++  assert.equal(providerCalls[0].headers.get("x-api-key"), null);
++  assert.equal(providerCalls[0].headers.get("x-profile-secret"), null);
++  assert.equal(JSON.stringify(providerCalls).includes("test_fake_api_profile_key"), false);
++});
++
++test("rejects unsupported GIF data URLs and image requests for text-only selected models", async () => {
++  const calls = { models: [] as Array<[string, string]>, access: [] as Array<[string, string]> };
++  const plan = fakePlan({
++    "test_user_gif:test_profile_gif": [{ id: "test_gpt_gif", input: ["text", "image"] }],
++    "test_user_text:test_profile_text": [{ id: "test_gpt_text", input: ["text"] }],
++  }, {
++    "test_user_gif:test_profile_gif": "test_plan_token_gif",
++    "test_user_text:test_profile_text": "test_plan_token_text",
++  }, calls);
++  let providerCalls = 0;
++  const adapter = createChatGPTTaskAdapter({
++    getPlan: () => plan,
++    fetcher: async () => {
++      providerCalls += 1;
++      return sse(completedResponse("test gif result"));
++    },
++  });
++
++  await assert.rejects(adapter("https://ignored.invalid/chat/completions", {
++    method: "POST",
++    body: requestBody([{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" } }] }]),
++  }, taskScope("test_user_gif", "test_profile_gif", "test_gpt_gif")));
++
++  await assert.rejects(adapter("https://ignored.invalid/chat/completions", {
++    method: "POST",
++    body: requestBody([{ role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,dGVzdA==" } }] }]),
++  }, taskScope("test_user_text", "test_profile_text", "test_gpt_text")), (error: unknown) => {
++    return error instanceof ChatGPTPlanError && error.code === "chatgpt_model_unavailable";
++  });
++  assert.equal(providerCalls, 0);
++});
++
++test("rejects invalid, failed, incomplete, truncated, refused, and tool-call responses", async (t) => {
++  const cases: Array<[string, (payload: Record<string, any>) => Response]> = [
++    ["malformed event", () => new Response("data: {invalid}\n\n", { headers: { "Content-Type": "text/event-stream" } })],
++    ["missing completed terminal", () => sse({ type: "response.output_text.delta", delta: "partial" })],
++    ["incomplete terminal", () => sse({ type: "response.incomplete", response: { status: "incomplete" } })],
++    ["failed terminal", () => sse({ type: "response.failed", response: { error: { code: "subscription_sharing_usage_limit_exceeded" } } })],
++    ["completed event with incomplete status", () => sse({
++      type: "response.completed",
++      response: { status: "incomplete", output_text: "partial" },
++    })],
++    ["refusal output", () => sse({
++      type: "response.completed",
++      response: { status: "completed", output_text: "do not accept", output: [{ type: "message", role: "assistant", content: [{ type: "refusal", refusal: "test refusal" }] }] },
++    })],
++    ["tool call mixed with text", () => sse({
++      type: "response.completed",
++      response: { status: "completed", output_text: "partial", output: [{ type: "function_call", name: "test_tool" }] },
++    })],
++  ];
++
++  for (const [name, responseFor] of cases) {
++    await t.test(name, async () => {
++      const calls = { models: [] as Array<[string, string]>, access: [] as Array<[string, string]> };
++      const plan = fakePlan({
++        "test_user_terminal:test_profile_terminal": [{ id: "test_gpt_terminal", input: ["text", "image"] }],
++      }, {
++        "test_user_terminal:test_profile_terminal": "test_plan_token_terminal",
++      }, calls);
++      const adapter = createChatGPTTaskAdapter({ getPlan: () => plan, fetcher: async () => responseFor({}) });
++      await assert.rejects(adapter("https://ignored.invalid/chat/completions", {
++        method: "POST",
++        body: requestBody([{ role: "user", content: "Return a test answer." }]),
++      }, taskScope("test_user_terminal", "test_profile_terminal", "test_gpt_terminal")));
++    });
++  }
++});
++
++test("aborting a ChatGPT task rejects and a non-200 response is returned without API fallback", async (t) => {
++  await t.test("abort", async () => {
++    const calls = { models: [] as Array<[string, string]>, access: [] as Array<[string, string]> };
++    const plan = fakePlan({
++      "test_user_abort:test_profile_abort": [{ id: "test_gpt_abort", input: ["text"] }],
++    }, {
++      "test_user_abort:test_profile_abort": "test_plan_token_abort",
++    }, calls);
++    const controller = new AbortController();
++    const adapter = createChatGPTTaskAdapter({
++      getPlan: () => plan,
++      fetcher: async (_input, init) => new Response(new ReadableStream<Uint8Array>({
++        start(stream) {
++          stream.enqueue(encoder.encode('event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"partial"}\n\n'));
++          init?.signal?.addEventListener("abort", () => {
++            try { stream.error(init.signal?.reason || new DOMException("The operation was aborted", "AbortError")); } catch {}
++          }, { once: true });
++        },
++      }), { headers: { "Content-Type": "text/event-stream" } }),
++    });
++    const pending = adapter("https://ignored.invalid/chat/completions", {
++      method: "POST",
++      body: requestBody([{ role: "user", content: "Return a test answer." }]),
++      signal: controller.signal,
++    }, taskScope("test_user_abort", "test_profile_abort", "test_gpt_abort"));
++    setTimeout(() => controller.abort(new DOMException("The operation was aborted", "AbortError")), 10);
++    await assert.rejects(pending, (error: unknown) => (error as Error)?.name === "AbortError");
++  });
++
++  await t.test("non-200", async () => {
++    const calls = { models: [] as Array<[string, string]>, access: [] as Array<[string, string]> };
++    const plan = fakePlan({
++      "test_user_limit:test_profile_limit": [{ id: "test_gpt_limit", input: ["text"] }],
++    }, {
++      "test_user_limit:test_profile_limit": "test_plan_token_limit",
++    }, calls);
++    let providerCalls = 0;
++    const adapter = createChatGPTTaskAdapter({
++      getPlan: () => plan,
++      fetcher: async () => {
++        providerCalls += 1;
++        return new Response(JSON.stringify({ error: { code: "subscription_sharing_usage_limit_exceeded" } }), {
++          status: 429,
++          headers: { "Content-Type": "application/json" },
++        });
++      },
++    });
++    const response = await adapter("https://ignored.invalid/chat/completions", {
++      method: "POST",
++      headers: { Authorization: "Bearer test_fake_api_key" },
++      body: requestBody([{ role: "user", content: "Return a test answer." }]),
++    }, taskScope("test_user_limit", "test_profile_limit", "test_gpt_limit"));
++    assert.equal(response.status, 429);
++    assert.equal(providerCalls, 1);
++    assert.equal((await response.json()).error.code, "chatgpt_usage_limit");
++  });
++});
++
++test("llmFetch routes trusted ChatGPT scopes and keeps ChatGPT provenance", async () => {
++  const scope = taskScope("test_user_provenance", "test_profile_provenance", "test_gpt_selected");
++  const adapterCalls: Array<{ input: string | URL; owner: string; model: string }> = [];
++  const source = readFileSync(new URL("../../lib/llm-provenance.ts", import.meta.url), "utf8");
++  const module = { exports: {} as Record<string, Function> };
++  const code = transformSync(source, { loader: "ts", format: "cjs" }).code;
++  vm.runInNewContext(code, {
++    module,
++    exports: module.exports,
++    URL,
++    Response,
++    fetch,
++    require: (id: string) => {
++      if (id === "@/lib/llm-context") {
++        return {
++          getCurrentLlmFeatureScope: () => scope,
++          getCurrentLlmModelInfo: () => ({
++            source: "chatgpt",
++            provider: "openai",
++            model: scope.selection.modelId,
++            profileId: scope.selection.profileId,
++          }),
++        };
++      }
++      if (id === "@/lib/chatgpt-plan/task-adapter") {
++        return {
++          chatGPTPlanTaskFetch: async (input: string | URL, _init: RequestInit, trustedScope: ChatGPTTaskScope) => {
++            adapterCalls.push({ input, owner: trustedScope.owner, model: trustedScope.selection.modelId });
++            return new Response(JSON.stringify({
++              model: "test_gpt_actual",
++              choices: [{ message: { content: "test result" } }],
++            }), { headers: { "Content-Type": "application/json" } });
++          },
++        };
++      }
++      if (id.startsWith("node:")) return require(id);
++      throw new Error("Unexpected dependency: " + id);
++    },
++  });
++
++  const api = module.exports as {
++    llmFetch: (input: string | URL, init: RequestInit) => Promise<Response>;
++    actualLlmModel: () => { source: string; provider: string; model: string; profileId?: string } | null;
++    withLlmProvenance: (work: () => Promise<unknown>) => Promise<unknown>;
++  };
++  await api.withLlmProvenance(async () => {
++    const response = await api.llmFetch("https://ignored.invalid/v1/chat/completions", {
++      method: "POST",
++      headers: { Authorization: "Bearer test_api_profile_key" },
++      body: requestBody([{ role: "user", content: "Return test text." }]),
++    });
++    assert.equal((await response.json()).choices[0].message.content, "test result");
++    assert.deepEqual(adapterCalls, [{
++      input: "https://ignored.invalid/v1/chat/completions",
++      owner: "test_user_provenance",
++      model: "test_gpt_selected",
++    }]);
++    const actual = api.actualLlmModel();
++    assert.equal(actual?.source, "chatgpt");
++    assert.equal(actual?.provider, "openai");
++    assert.equal(actual?.model, "test_gpt_actual");
++    assert.equal(actual?.profileId, "test_profile_provenance");
++  });
++});
++
++test("ChatGPT selection accepts text features, requires image capability for vision features, and stays owner-bound", async () => {
++  const source = readFileSync(new URL("../../lib/llm-preferences.ts", import.meta.url), "utf8");
++  const module = { exports: {} as Record<string, Function> };
++  const code = transformSync(source, { loader: "ts", format: "cjs" }).code;
++  const modelCalls: Array<[string, string]> = [];
++  const catalogs: Record<string, Array<{ id: string; input: string[] }>> = {
++    "test_user_alpha:test_profile_alpha": [
++      { id: "test_gpt_text", input: ["text"] },
++      { id: "test_gpt_vision", input: ["text", "image"] },
++      { id: "test_gpt_image_only", input: ["image"] },
++    ],
++  };
++  const plan = {
++    models: async (owner: string, profileId: string) => {
++      modelCalls.push([owner, profileId]);
++      return catalogs[owner + ":" + profileId] || [];
++    },
++  };
++
++  vm.runInNewContext(code, {
++    module,
++    exports: module.exports,
++    URL,
++    Buffer,
++    process,
++    require: (id: string) => {
++      if (id === "@/lib/config") return { GROWDESK_CONFIG: { enabled: false } };
++      if (id === "@/lib/llm-profiles") {
++        return {
++          getActiveLlmProfile: () => ({ baseUrl: "https://test-provider.invalid/v1", apiKey: "test_fake_api_key", model: "test_api_model" }),
++          getActiveLlmProfileId: () => "test_api_profile",
++          getLlmProfileById: () => null,
++          getLlmProfileProvider: () => "test_provider",
++          listLlmProfileEntries: () => [],
++          resolveLlmProfileModel: () => "test_api_model",
++        };
++      }
++      if (id === "@/lib/chatgpt-plan") return { getChatGPTPlan: () => plan };
++      if (id === "@/lib/growdesk/client") return { growdeskFetch: async () => ({}) };
++      if (id === "@/lib/growdesk/bridge-protocol") return { requireData: (value: unknown) => value };
++      if (id.startsWith("node:")) return require(id);
++      throw new Error("Unexpected dependency: " + id);
++    },
++  });
++
++  const { validateLlmSelection, LlmPreferenceError } = module.exports as {
++    validateLlmSelection: (owner: string, value: unknown) => Promise<{ feature: string; modelId: string }>;
++    LlmPreferenceError: new (...args: unknown[]) => Error & { code: string };
++  };
++  const tips = await validateLlmSelection("test_user_alpha", {
++    feature: "tips",
++    source: "chatgpt",
++    profileId: "test_profile_alpha",
++    modelId: "test_gpt_text",
++  });
++  assert.equal(tips.feature, "tips");
++  assert.equal(tips.modelId, "test_gpt_text");
++
++  await validateLlmSelection("test_user_alpha", {
++    feature: "growth_ocr",
++    source: "chatgpt",
++    profileId: "test_profile_alpha",
++    modelId: "test_gpt_vision",
++  });
++  await assert.rejects(validateLlmSelection("test_user_alpha", {
++    feature: "growth_ocr",
++    source: "chatgpt",
++    profileId: "test_profile_alpha",
++    modelId: "test_gpt_text",
++  }), (error: unknown) => (error as { code?: string })?.code === "chatgpt_model_unavailable");
++  await assert.rejects(validateLlmSelection("test_user_alpha", {
++    feature: "tips",
++    source: "chatgpt",
++    profileId: "test_profile_alpha",
++    modelId: "test_gpt_image_only",
++  }), (error: unknown) => (error as { code?: string })?.code === "chatgpt_model_unavailable");
++  await assert.rejects(validateLlmSelection("test_user_beta", {
++    feature: "tips",
++    source: "chatgpt",
++    profileId: "test_profile_alpha",
++    modelId: "test_gpt_text",
++  }), (error: unknown) => (error as { code?: string })?.code === "chatgpt_model_unavailable");
++
++  assert.deepEqual(modelCalls.slice(-1), [["test_user_beta", "test_profile_alpha"]]);
++  assert.equal(typeof LlmPreferenceError, "function");
++});
+--- a/tests/unit/llm-provenance.test.ts
++++ b/tests/unit/llm-provenance.test.ts
+@@ -12,7 +12,8 @@
+ const module = { exports: {} as Record<string, Function> };
+ const code = transformSync(source, { loader: "ts", format: "cjs" }).code;
+ vm.runInNewContext(code, { module, exports: module.exports, URL, Response, fetch, require: (id: string) => {
+-  if (id === "@/lib/llm-context") return { getCurrentLlmModelInfo: () => ({ source: "api", provider: "test_provider", model: "test_alias", profileId: "test_profile" }) };
++  if (id === "@/lib/chatgpt-plan/task-adapter") return { chatGPTPlanTaskFetch: () => assert.fail("API tasks must not call the ChatGPT adapter") };
++  if (id === "@/lib/llm-context") return { getCurrentLlmFeatureScope: () => undefined, getCurrentLlmModelInfo: () => ({ source: "api", provider: "test_provider", model: "test_alias", profileId: "test_profile" }) };
+   if (id.startsWith("node:")) return require(id);
+   throw new Error("Unexpected dependency: " + id);
+ } });

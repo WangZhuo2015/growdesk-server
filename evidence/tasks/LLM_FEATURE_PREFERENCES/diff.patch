@@ -1,0 +1,3233 @@
+diff --git a/apps/api/src/app.ts b/apps/api/src/app.ts
+index 5b0af1d..2b54468 100644
+--- a/apps/api/src/app.ts
++++ b/apps/api/src/app.ts
+@@ -1,4 +1,5 @@
+ import { webAiRoutes } from "./routes/web-ai-routes.js";
++import { llmPreferencesRoutes } from "./routes/llm-preferences-routes.js";
+ import { weatherRoutes } from "./routes/weather-routes.js";
+ import { bookRoutes } from "./routes/book-routes.js";
+ import { knowledgeRoutes } from "./routes/knowledge-routes.js";
+@@ -90,6 +91,7 @@ import {
+   AiSessionResponseSchema,
+   AiSessionListResponseSchema,
+   AiMessageSchema,
++  AiModelInfoSchema,
+   AiMessageListResponseSchema,
+   AiRunSchema,
+   AiRunResponseSchema,
+@@ -308,6 +310,7 @@ export function buildApiApp(options: ApiAppOptions = {}) {
+   app.addSchema(AiSessionResponseSchema);
+   app.addSchema(AiSessionListResponseSchema);
+   app.addSchema(AiMessageSchema);
++  app.addSchema(AiModelInfoSchema);
+   app.addSchema(AiMessageListResponseSchema);
+   app.addSchema(AiRunSchema);
+   app.addSchema(AiRunResponseSchema);
+@@ -523,6 +526,7 @@ export function buildApiApp(options: ApiAppOptions = {}) {
+     // The Web plugin uses its own inline contracts. Do not register every
+     // exported schema: nested/aliased $ids can break the existing validators.
+     app.register(webAiRoutes, { pool: databaseContext.pool });
++    app.register(llmPreferencesRoutes, { pool: databaseContext.pool });
+ 
+     app.register(syncRoutes, {
+       syncService,
+diff --git a/apps/api/src/services/ai-service.ts b/apps/api/src/services/ai-service.ts
+index d6b2db8..e72e948 100644
+--- a/apps/api/src/services/ai-service.ts
++++ b/apps/api/src/services/ai-service.ts
+@@ -11,6 +11,7 @@ import {
+ } from "@growdesk/database";
+ import { UserPrincipal } from "@growdesk/domain";
+ import { FeedingService } from "./feeding-service.js";
++import { messageModelInfoFromToolsJson, publicModelInfo } from "./ai-model-info.js";
+ import {
+   CreateAiSessionRequest,
+   CreateAiRunRequest,
+@@ -232,6 +233,7 @@ export class AiService {
+         content: m.content,
+         attachmentIds: [] as string[],
+         createdAt: m.createdAt.toISOString(),
++        llm: messageModelInfoFromToolsJson(m.toolsJson),
+       })),
+       page: {
+         nextCursor,
+@@ -341,6 +343,9 @@ export class AiService {
+     if (run.babyId) await this.assertBabyAccess(principal, run.babyId);
+ 
+     const task = run.taskExecution;
++    const taskResult = task.resultRef;
++    const llm = publicModelInfo(asRecord(taskResult).llm);
++    const asr = publicModelInfo(asRecord(taskResult).asr);
+     return {
+       data: {
+         id: run.id,
+@@ -358,6 +363,8 @@ export class AiService {
+         attempt: Math.max(task.attempt, 1),
+         lastEventSeq: run.lastEventSeq.toString(),
+         resultSummary: run.resultSummary,
++        llm,
++        asr,
+         proposedPlan: run.proposedPlan as {
+           planHash: string;
+           actions: Array<{
+@@ -505,7 +512,9 @@ export class AiService {
+           status: "succeeded",
+           leaseOwner: null,
+           leaseExpiresAt: null,
+-          resultRef: { actionIds: [action.actionId], feedingId: feeding.id },
++          resultRef: { actionIds: [action.actionId], feedingId: feeding.id,
++            llm: (asRecord(run.taskExecution.resultRef).llm ?? null) as Prisma.InputJsonValue,
++            asr: (asRecord(run.taskExecution.resultRef).asr ?? null) as Prisma.InputJsonValue },
+           updatedAt: now,
+         },
+       });
+diff --git a/apps/api/src/services/web-ai-session-service.ts b/apps/api/src/services/web-ai-session-service.ts
+index f7eba4d..b3ec7eb 100644
+--- a/apps/api/src/services/web-ai-session-service.ts
++++ b/apps/api/src/services/web-ai-session-service.ts
+@@ -107,7 +107,7 @@ export class WebAiSessionService {
+       const row = existing.rows[0];
+       if (row) {
+         if (row.session_id !== id || row.role !== body.role || row.content !== body.content || row.image !== (body.image ?? null) || row.tools_json !== (body.toolsJson ?? null)) throw new WebAiStateError(409, "MESSAGE_ID_REUSED", "Message ID already has different content");
+-        return messageDto(row);
++        return { ...messageDto(row), ...(body.claim ? { created: false } : {}) };
+       }
+       const size = await client.query<{ count: string; bytes: string }>(`SELECT count(*) AS count,
+         COALESCE(sum(octet_length(content) + COALESCE(octet_length(image),0) + COALESCE(octet_length(tools_json),0)),0) AS bytes FROM ai_messages WHERE session_id = $1`, [id]);
+@@ -132,7 +132,7 @@ export class WebAiSessionService {
+         VALUES ($1, $2, $3, $4, $5, $6, GREATEST(clock_timestamp(), COALESCE((SELECT max(created_at) + interval '1 millisecond' FROM ai_messages WHERE session_id = $2), clock_timestamp()))) RETURNING *`,
+       [body.id, id, body.role, body.content, body.image ?? null, body.toolsJson ?? null]);
+       await client.query("UPDATE ai_sessions SET updated_at = clock_timestamp() WHERE id = $1", [id]);
+-      return messageDto(result.rows[0]!);
++      return { ...messageDto(result.rows[0]!), ...(body.claim ? { created: true } : {}) };
+     });
+   }
+ }
+diff --git a/apps/worker/src/ai-processor.ts b/apps/worker/src/ai-processor.ts
+index 815fbb0..2c38cd4 100644
+--- a/apps/worker/src/ai-processor.ts
++++ b/apps/worker/src/ai-processor.ts
+@@ -222,16 +222,18 @@ export function createAiChatProcessor(
+           await appendEvent(pool, ctx.taskId, ctx.attempt, "awaiting_confirmation", {
+             planHash: proposedPlan.planHash,
+             expiresAt,
++            llm: result.llm ?? null,
+           }, guard);
+-          return { parkPlan: proposedPlan };
++          return { parkPlan: { ...proposedPlan, llm: result.llm ?? null } };
+         }
+ 
+         await updateRun(pool, ctx.taskId, { resultSummary: result.text || null, finished: true }, guard);
+         await appendEvent(pool, ctx.taskId, ctx.attempt, "run_succeeded", {
+           text: result.text,
+           usage: result.usage ?? null,
++          llm: result.llm ?? null,
+         }, guard);
+-        return { result: { text: result.text, usage: result.usage ?? null } };
++        return { result: { text: result.text, usage: result.usage ?? null, llm: result.llm ?? null } };
+       } catch (error) {
+         if (flushTimer) clearTimeout(flushTimer);
+         if (error instanceof FencingTokenMismatchError) throw error;
+diff --git a/apps/worker/src/ai-provider.ts b/apps/worker/src/ai-provider.ts
+index 88a30c0..5dd3ad7 100644
+--- a/apps/worker/src/ai-provider.ts
++++ b/apps/worker/src/ai-provider.ts
+@@ -20,6 +20,14 @@ export interface AiProviderResult {
+   readonly text: string;
+   readonly actions: ReadonlyArray<AiProviderAction>;
+   readonly usage?: Record<string, unknown>;
++  readonly llm?: AiModelInfo;
++}
++
++export interface AiModelInfo {
++  readonly source: string;
++  readonly provider: string;
++  readonly model: string;
++  readonly modelBasis?: "provider_response" | "requested" | "fixture" | "unknown";
+ }
+ 
+ export interface AiProvider {
+@@ -56,6 +64,35 @@ export interface AiProviderConfig {
+ 
+ const DEFAULT_TIMEOUT_MS = 10_000;
+ const MAX_TIMEOUT_MS = 180_000;
++const modelUrlPrefix = /^(?:(?:[a-z][a-z0-9+.-]*:\/\/)|(?:https?|ftps?|wss?|file|data|javascript|mailto|blob|tel|ssh):|\/\/|www\.)/i;
++const modelUrlHostPath = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+(?::[0-9]+)?\//i;
++
++function safeModelLabel(value: string | null | undefined, apiKey: string | null): string | null {
++  if (typeof value !== "string") return null;
++  const label = value.trim();
++  if (!label || Array.from(label).length > 200 || /[\u0000-\u001f\u007f-\u009f]/u.test(label) ||
++      modelUrlPrefix.test(label) || modelUrlHostPath.test(label) || (apiKey && label.includes(apiKey))) return null;
++  try {
++    const url = new URL(label);
++    if (url.protocol && url.host) return null;
++  } catch { /* opaque model IDs need not be URLs */ }
++  return label;
++}
++
++function modelInfo(config: AiProviderConfig, responseModel?: string): AiModelInfo {
++  const provider = config.baseUrl ? safeModelLabel(new URL(config.baseUrl).hostname, config.apiKey) : "fixture";
++  if (config.mode === "fixture") {
++    return { source: "api", provider: provider || "fixture", model: safeModelLabel(config.model, config.apiKey) || "test-fixture", modelBasis: "fixture" };
++  }
++  const echoed = safeModelLabel(responseModel, config.apiKey);
++  const requested = safeModelLabel(config.model, config.apiKey);
++  return {
++    source: "api",
++    provider: provider || "unknown",
++    model: echoed || requested || "unknown",
++    modelBasis: echoed ? "provider_response" : requested ? "requested" : "unknown",
++  };
++}
+ 
+ function parseTimeout(raw: string | undefined): number {
+   if (!raw) return DEFAULT_TIMEOUT_MS;
+@@ -224,13 +261,14 @@ class FixtureAiProvider implements AiProvider {
+     }
+     const result = parseFixtureResponse(this.config.fixtureResponse);
+     await emitText(request, result.text);
+-    return result;
++    return { ...result, llm: modelInfo(this.config) };
+   }
+ }
+ 
+ interface ProviderStreamState {
+   text: string;
+   toolArguments: string;
++  model?: string;
+   usage?: Record<string, unknown>;
+ }
+ 
+@@ -247,6 +285,7 @@ async function parseStreamData(
+     throw new AiProviderError("Provider returned malformed streaming JSON", "AI_PROVIDER_INVALID_RESPONSE");
+   }
+   const root = asRecord(parsed);
++  if (typeof root?.model === "string" && root.model) state.model = root.model;
+   const choices = Array.isArray(root?.choices) ? root.choices : [];
+   const choice = asRecord(choices[0]);
+   const delta = asRecord(choice?.delta);
+@@ -341,7 +380,8 @@ class OpenAiCompatibleProvider implements AiProvider {
+           actions = parseActions(toolRecord?.actions ?? toolPayload);
+         }
+         const parsed = parseAssistantContent(state.text);
+-        return { text: parsed.text || state.text, actions: actions.length > 0 ? actions : parsed.actions, usage: state.usage };
++        return { text: parsed.text || state.text, actions: actions.length > 0 ? actions : parsed.actions, usage: state.usage,
++          llm: modelInfo(this.config, state.model) };
+       }
+       let payload: unknown;
+       try {
+@@ -356,7 +396,8 @@ class OpenAiCompatibleProvider implements AiProvider {
+       const content = typeof message?.content === "string" ? message.content : "";
+       const parsed = parseAssistantContent(content);
+       await emitText(request, parsed.text || content);
+-      return { text: parsed.text || content, actions: parsed.actions, usage: asRecord(root?.usage) ?? undefined };
++      return { text: parsed.text || content, actions: parsed.actions, usage: asRecord(root?.usage) ?? undefined,
++        llm: modelInfo(this.config, typeof root?.model === "string" ? root.model : undefined) };
+     } catch (error) {
+       if (error instanceof AiProviderError) throw error;
+       if (error instanceof Error && error.name === "AbortError") {
+diff --git a/apps/worker/tests/ai-provider.test.ts b/apps/worker/tests/ai-provider.test.ts
+index 7165d67..6a65942 100644
+--- a/apps/worker/tests/ai-provider.test.ts
++++ b/apps/worker/tests/ai-provider.test.ts
+@@ -42,7 +42,7 @@ test("OpenAI-compatible HTTP fixture streams text without contacting an external
+     assert.equal(request.url, "/v1/chat/completions");
+     assert.equal(request.headers.authorization, "Bearer test-key");
+     response.writeHead(200, { "content-type": "text/event-stream" });
+-    response.write('data: {"choices":[{"delta":{"content":"你"}}]}\n\n');
++    response.write('data: {"model":"test_provider_model","choices":[{"delta":{"content":"你"}}]}\n\n');
+     response.write('data: {"choices":[{"delta":{"content":"好"}}]}\n\n');
+     response.end("data: [DONE]\n\n");
+   });
+@@ -70,4 +70,52 @@ test("OpenAI-compatible HTTP fixture streams text without contacting an external
+   });
+   assert.equal(result.text, "你好");
+   assert.deepEqual(deltas, ["你", "好"]);
++  assert.deepEqual(result.llm, {
++    source: "api", provider: "127.0.0.1", model: "test_provider_model", modelBasis: "provider_response",
++  });
++});
++
++test("OpenAI-compatible model echo is preferred only when bounded and non-sensitive", async () => {
++  async function runEcho(model: string) {
++    const server = createServer((_request, response) => {
++      response.writeHead(200, { "content-type": "application/json" });
++      response.end(JSON.stringify({ model, choices: [{ message: { content: "test reply" } }] }));
++    });
++    server.listen(0, "127.0.0.1");
++    await once(server, "listening");
++    try {
++      const address = server.address();
++      assert.ok(address && typeof address === "object");
++      const provider = createAiProvider({
++        GROWDESK_AI_PROVIDER: "openai-compatible",
++        GROWDESK_AI_BASE_URL: `http://127.0.0.1:${address.port}/v1`,
++        GROWDESK_AI_API_KEY: "test-private-key",
++        GROWDESK_AI_MODEL: "test_requested_model",
++        GROWDESK_AI_TIMEOUT_MS: "2000",
++      });
++      return (await provider.generate({ sessionId: "test_session", babyId: null, message: "test prompt", attachmentIds: [] })).llm;
++    } finally {
++      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
++    }
++  }
++
++  for (const model of ["org/test_actual_model", "gpt-4o:latest", "vendor/path/model:preview"]) {
++    assert.deepEqual(await runEcho(model), {
++      source: "api", provider: "127.0.0.1", model, modelBasis: "provider_response",
++    });
++  }
++  for (const rejected of [
++    "test-private-key-echo",
++    "https://test.provider/model?key=test-private-key",
++    "https:test.provider/model",
++    "mailto:test-private-key@test.provider",
++    "custom+scheme://test.provider/model",
++    "test.provider/path/model",
++    "test_model\nInjected",
++    "x".repeat(201),
++  ]) {
++    assert.deepEqual(await runEcho(rejected), {
++      source: "api", provider: "127.0.0.1", model: "test_requested_model", modelBasis: "requested",
++    });
++  }
+ });
+diff --git a/contracts/openapi.json b/contracts/openapi.json
+index 8e4a4e8..e9246b8 100644
+--- a/contracts/openapi.json
++++ b/contracts/openapi.json
+@@ -2257,6 +2257,60 @@
+           }
+         }
+       },
++      "AiModelInfo": {
++        "additionalProperties": false,
++        "type": "object",
++        "required": [
++          "source",
++          "provider",
++          "model"
++        ],
++        "properties": {
++          "source": {
++            "minLength": 1,
++            "maxLength": 40,
++            "type": "string"
++          },
++          "provider": {
++            "minLength": 1,
++            "maxLength": 200,
++            "type": "string"
++          },
++          "model": {
++            "minLength": 1,
++            "maxLength": 200,
++            "type": "string"
++          },
++          "modelBasis": {
++            "anyOf": [
++              {
++                "type": "string",
++                "enum": [
++                  "provider_response"
++                ]
++              },
++              {
++                "type": "string",
++                "enum": [
++                  "requested"
++                ]
++              },
++              {
++                "type": "string",
++                "enum": [
++                  "fixture"
++                ]
++              },
++              {
++                "type": "string",
++                "enum": [
++                  "unknown"
++                ]
++              }
++            ]
++          }
++        }
++      },
+       "AiMessage": {
+         "additionalProperties": false,
+         "type": "object",
+@@ -2314,6 +2368,10 @@
+             "format": "date-time",
+             "description": "RFC3339 UTC timestamp",
+             "type": "string"
++          },
++          "llm": {
++            "$ref": "#/components/schemas/AiModelInfo",
++            "nullable": true
+           }
+         }
+       },
+@@ -2417,6 +2475,14 @@
+             "type": "string",
+             "nullable": true
+           },
++          "llm": {
++            "$ref": "#/components/schemas/AiModelInfo",
++            "nullable": true
++          },
++          "asr": {
++            "$ref": "#/components/schemas/AiModelInfo",
++            "nullable": true
++          },
+           "proposedPlan": {
+             "additionalProperties": false,
+             "type": "object",
+@@ -17054,6 +17120,10 @@
+                             "format": "date-time",
+                             "description": "RFC3339 UTC timestamp",
+                             "type": "string"
++                          },
++                          "llm": {
++                            "$ref": "#/components/schemas/AiModelInfo",
++                            "nullable": true
+                           }
+                         }
+                       }
+@@ -17265,6 +17335,14 @@
+                           "type": "string",
+                           "nullable": true
+                         },
++                        "llm": {
++                          "$ref": "#/components/schemas/AiModelInfo",
++                          "nullable": true
++                        },
++                        "asr": {
++                          "$ref": "#/components/schemas/AiModelInfo",
++                          "nullable": true
++                        },
+                         "proposedPlan": {
+                           "additionalProperties": false,
+                           "type": "object",
+@@ -17704,6 +17782,14 @@
+                           "type": "string",
+                           "nullable": true
+                         },
++                        "llm": {
++                          "$ref": "#/components/schemas/AiModelInfo",
++                          "nullable": true
++                        },
++                        "asr": {
++                          "$ref": "#/components/schemas/AiModelInfo",
++                          "nullable": true
++                        },
+                         "proposedPlan": {
+                           "additionalProperties": false,
+                           "type": "object",
+@@ -26224,6 +26310,9 @@
+                                 "format": "date-time",
+                                 "description": "RFC3339 UTC timestamp",
+                                 "type": "string"
++                              },
++                              "created": {
++                                "type": "boolean"
+                               }
+                             }
+                           }
+@@ -26292,6 +26381,9 @@
+                               "format": "date-time",
+                               "description": "RFC3339 UTC timestamp",
+                               "type": "string"
++                            },
++                            "created": {
++                              "type": "boolean"
+                             }
+                           },
+                           "nullable": true
+@@ -26726,6 +26818,9 @@
+                                       "format": "date-time",
+                                       "description": "RFC3339 UTC timestamp",
+                                       "type": "string"
++                                    },
++                                    "created": {
++                                      "type": "boolean"
+                                     }
+                                   }
+                                 }
+@@ -26794,6 +26889,9 @@
+                                     "format": "date-time",
+                                     "description": "RFC3339 UTC timestamp",
+                                     "type": "string"
++                                  },
++                                  "created": {
++                                    "type": "boolean"
+                                   }
+                                 },
+                                 "nullable": true
+@@ -27191,6 +27289,9 @@
+                                 "format": "date-time",
+                                 "description": "RFC3339 UTC timestamp",
+                                 "type": "string"
++                              },
++                              "created": {
++                                "type": "boolean"
+                               }
+                             }
+                           }
+@@ -27259,6 +27360,9 @@
+                               "format": "date-time",
+                               "description": "RFC3339 UTC timestamp",
+                               "type": "string"
++                            },
++                            "created": {
++                              "type": "boolean"
+                             }
+                           },
+                           "nullable": true
+@@ -27672,6 +27776,9 @@
+                                 "format": "date-time",
+                                 "description": "RFC3339 UTC timestamp",
+                                 "type": "string"
++                              },
++                              "created": {
++                                "type": "boolean"
+                               }
+                             }
+                           }
+@@ -27740,6 +27847,9 @@
+                               "format": "date-time",
+                               "description": "RFC3339 UTC timestamp",
+                               "type": "string"
++                            },
++                            "created": {
++                              "type": "boolean"
+                             }
+                           },
+                           "nullable": true
+@@ -28338,6 +28448,9 @@
+                     "maxLength": 200000,
+                     "type": "string",
+                     "nullable": true
++                  },
++                  "claim": {
++                    "type": "boolean"
+                   }
+                 }
+               }
+@@ -28428,6 +28541,9 @@
+                           "format": "date-time",
+                           "description": "RFC3339 UTC timestamp",
+                           "type": "string"
++                        },
++                        "created": {
++                          "type": "boolean"
+                         }
+                       }
+                     }
+@@ -28677,6 +28793,496 @@
+         }
+       }
+     },
++    "/api/v1/web/ai/preferences": {
++      "get": {
++        "operationId": "getWebAiPreferences",
++        "summary": "List AI feature selections for the authenticated user",
++        "tags": [
++          "Web AI"
++        ],
++        "x-implementation-status": "READY",
++        "responses": {
++          "200": {
++            "description": "Default Response",
++            "content": {
++              "application/json": {
++                "schema": {
++                  "additionalProperties": false,
++                  "type": "object",
++                  "required": [
++                    "data"
++                  ],
++                  "properties": {
++                    "data": {
++                      "additionalProperties": false,
++                      "type": "object",
++                      "required": [
++                        "preferences"
++                      ],
++                      "properties": {
++                        "preferences": {
++                          "type": "array",
++                          "items": {
++                            "additionalProperties": false,
++                            "type": "object",
++                            "required": [
++                              "feature",
++                              "source",
++                              "profileId",
++                              "modelId"
++                            ],
++                            "properties": {
++                              "feature": {
++                                "anyOf": [
++                                  {
++                                    "type": "string",
++                                    "enum": [
++                                      "chat"
++                                    ]
++                                  },
++                                  {
++                                    "type": "string",
++                                    "enum": [
++                                      "daily_summary"
++                                    ]
++                                  },
++                                  {
++                                    "type": "string",
++                                    "enum": [
++                                      "tips"
++                                    ]
++                                  },
++                                  {
++                                    "type": "string",
++                                    "enum": [
++                                      "record_parse"
++                                    ]
++                                  },
++                                  {
++                                    "type": "string",
++                                    "enum": [
++                                      "nutrition_parse"
++                                    ]
++                                  },
++                                  {
++                                    "type": "string",
++                                    "enum": [
++                                      "search"
++                                    ]
++                                  },
++                                  {
++                                    "type": "string",
++                                    "enum": [
++                                      "growth_ocr"
++                                    ]
++                                  },
++                                  {
++                                    "type": "string",
++                                    "enum": [
++                                      "medical_ocr"
++                                    ]
++                                  },
++                                  {
++                                    "type": "string",
++                                    "enum": [
++                                      "voice"
++                                    ]
++                                  }
++                                ]
++                              },
++                              "source": {
++                                "anyOf": [
++                                  {
++                                    "type": "string",
++                                    "enum": [
++                                      "api"
++                                    ]
++                                  },
++                                  {
++                                    "type": "string",
++                                    "enum": [
++                                      "chatgpt"
++                                    ]
++                                  }
++                                ]
++                              },
++                              "profileId": {
++                                "minLength": 1,
++                                "maxLength": 100,
++                                "type": "string"
++                              },
++                              "modelId": {
++                                "minLength": 1,
++                                "maxLength": 200,
++                                "type": "string"
++                              }
++                            }
++                          }
++                        }
++                      }
++                    }
++                  }
++                }
++              }
++            }
++          },
++          "401": {
++            "description": "Standard API Error Envelope",
++            "content": {
++              "application/json": {
++                "schema": {
++                  "description": "Standard API Error Envelope",
++                  "additionalProperties": false,
++                  "type": "object",
++                  "required": [
++                    "error"
++                  ],
++                  "properties": {
++                    "error": {
++                      "additionalProperties": false,
++                      "type": "object",
++                      "required": [
++                        "code",
++                        "message",
++                        "requestId"
++                      ],
++                      "properties": {
++                        "code": {
++                          "description": "Machine-readable error code",
++                          "type": "string"
++                        },
++                        "message": {
++                          "description": "Human-readable error description",
++                          "type": "string"
++                        },
++                        "details": {
++                          "description": "Structured error details"
++                        },
++                        "requestId": {
++                          "description": "Unique request tracing identifier",
++                          "type": "string"
++                        }
++                      }
++                    }
++                  }
++                }
++              }
++            }
++          }
++        }
++      },
++      "put": {
++        "operationId": "upsertWebAiPreference",
++        "summary": "Save the authenticated user's selection for one AI feature",
++        "tags": [
++          "Web AI"
++        ],
++        "requestBody": {
++          "required": true,
++          "content": {
++            "application/json": {
++              "schema": {
++                "additionalProperties": false,
++                "type": "object",
++                "required": [
++                  "feature",
++                  "source",
++                  "profileId",
++                  "modelId"
++                ],
++                "properties": {
++                  "feature": {
++                    "anyOf": [
++                      {
++                        "type": "string",
++                        "enum": [
++                          "chat"
++                        ]
++                      },
++                      {
++                        "type": "string",
++                        "enum": [
++                          "daily_summary"
++                        ]
++                      },
++                      {
++                        "type": "string",
++                        "enum": [
++                          "tips"
++                        ]
++                      },
++                      {
++                        "type": "string",
++                        "enum": [
++                          "record_parse"
++                        ]
++                      },
++                      {
++                        "type": "string",
++                        "enum": [
++                          "nutrition_parse"
++                        ]
++                      },
++                      {
++                        "type": "string",
++                        "enum": [
++                          "search"
++                        ]
++                      },
++                      {
++                        "type": "string",
++                        "enum": [
++                          "growth_ocr"
++                        ]
++                      },
++                      {
++                        "type": "string",
++                        "enum": [
++                          "medical_ocr"
++                        ]
++                      },
++                      {
++                        "type": "string",
++                        "enum": [
++                          "voice"
++                        ]
++                      }
++                    ]
++                  },
++                  "source": {
++                    "anyOf": [
++                      {
++                        "type": "string",
++                        "enum": [
++                          "api"
++                        ]
++                      },
++                      {
++                        "type": "string",
++                        "enum": [
++                          "chatgpt"
++                        ]
++                      }
++                    ]
++                  },
++                  "profileId": {
++                    "minLength": 1,
++                    "maxLength": 100,
++                    "type": "string"
++                  },
++                  "modelId": {
++                    "minLength": 1,
++                    "maxLength": 200,
++                    "type": "string"
++                  }
++                }
++              }
++            }
++          }
++        },
++        "x-implementation-status": "READY",
++        "responses": {
++          "200": {
++            "description": "Default Response",
++            "content": {
++              "application/json": {
++                "schema": {
++                  "additionalProperties": false,
++                  "type": "object",
++                  "required": [
++                    "data"
++                  ],
++                  "properties": {
++                    "data": {
++                      "additionalProperties": false,
++                      "type": "object",
++                      "required": [
++                        "feature",
++                        "source",
++                        "profileId",
++                        "modelId"
++                      ],
++                      "properties": {
++                        "feature": {
++                          "anyOf": [
++                            {
++                              "type": "string",
++                              "enum": [
++                                "chat"
++                              ]
++                            },
++                            {
++                              "type": "string",
++                              "enum": [
++                                "daily_summary"
++                              ]
++                            },
++                            {
++                              "type": "string",
++                              "enum": [
++                                "tips"
++                              ]
++                            },
++                            {
++                              "type": "string",
++                              "enum": [
++                                "record_parse"
++                              ]
++                            },
++                            {
++                              "type": "string",
++                              "enum": [
++                                "nutrition_parse"
++                              ]
++                            },
++                            {
++                              "type": "string",
++                              "enum": [
++                                "search"
++                              ]
++                            },
++                            {
++                              "type": "string",
++                              "enum": [
++                                "growth_ocr"
++                              ]
++                            },
++                            {
++                              "type": "string",
++                              "enum": [
++                                "medical_ocr"
++                              ]
++                            },
++                            {
++                              "type": "string",
++                              "enum": [
++                                "voice"
++                              ]
++                            }
++                          ]
++                        },
++                        "source": {
++                          "anyOf": [
++                            {
++                              "type": "string",
++                              "enum": [
++                                "api"
++                              ]
++                            },
++                            {
++                              "type": "string",
++                              "enum": [
++                                "chatgpt"
++                              ]
++                            }
++                          ]
++                        },
++                        "profileId": {
++                          "minLength": 1,
++                          "maxLength": 100,
++                          "type": "string"
++                        },
++                        "modelId": {
++                          "minLength": 1,
++                          "maxLength": 200,
++                          "type": "string"
++                        }
++                      }
++                    }
++                  }
++                }
++              }
++            }
++          },
++          "400": {
++            "description": "Standard API Error Envelope",
++            "content": {
++              "application/json": {
++                "schema": {
++                  "description": "Standard API Error Envelope",
++                  "additionalProperties": false,
++                  "type": "object",
++                  "required": [
++                    "error"
++                  ],
++                  "properties": {
++                    "error": {
++                      "additionalProperties": false,
++                      "type": "object",
++                      "required": [
++                        "code",
++                        "message",
++                        "requestId"
++                      ],
++                      "properties": {
++                        "code": {
++                          "description": "Machine-readable error code",
++                          "type": "string"
++                        },
++                        "message": {
++                          "description": "Human-readable error description",
++                          "type": "string"
++                        },
++                        "details": {
++                          "description": "Structured error details"
++                        },
++                        "requestId": {
++                          "description": "Unique request tracing identifier",
++                          "type": "string"
++                        }
++                      }
++                    }
++                  }
++                }
++              }
++            }
++          },
++          "401": {
++            "description": "Standard API Error Envelope",
++            "content": {
++              "application/json": {
++                "schema": {
++                  "description": "Standard API Error Envelope",
++                  "additionalProperties": false,
++                  "type": "object",
++                  "required": [
++                    "error"
++                  ],
++                  "properties": {
++                    "error": {
++                      "additionalProperties": false,
++                      "type": "object",
++                      "required": [
++                        "code",
++                        "message",
++                        "requestId"
++                      ],
++                      "properties": {
++                        "code": {
++                          "description": "Machine-readable error code",
++                          "type": "string"
++                        },
++                        "message": {
++                          "description": "Human-readable error description",
++                          "type": "string"
++                        },
++                        "details": {
++                          "description": "Structured error details"
++                        },
++                        "requestId": {
++                          "description": "Unique request tracing identifier",
++                          "type": "string"
++                        }
++                      }
++                    }
++                  }
++                }
++              }
++            }
++          }
++        }
++      }
++    },
+     "/api/v1/web/attachments/resolve-legacy": {
+       "get": {
+         "operationId": "resolveLegacyWebAttachment",
+diff --git a/internal/backend/ai_history.go b/internal/backend/ai_history.go
+index cdafed3..c0beaf7 100644
+--- a/internal/backend/ai_history.go
++++ b/internal/backend/ai_history.go
+@@ -100,7 +100,7 @@ func (s *Server) listCoreAIMessages(ctx context.Context,r *Request)(Result,error
+ 		var next any
+ 		if len(rows)>limit { rows=rows[:limit]; next=rows[len(rows)-1]["id"] }
+ 		items:=make([]Object,0,len(rows))
+-		for _,row:=range rows { items=append(items,Object{"id":row["id"],"sessionId":row["session_id"],"role":row["role"],"content":row["content"],"attachmentIds":[]string{},"createdAt":isoValue(row["created_at"])}) }
++		for _,row:=range rows { items=append(items,Object{"id":row["id"],"sessionId":row["session_id"],"role":row["role"],"content":row["content"],"attachmentIds":[]string{},"createdAt":isoValue(row["created_at"]),"llm":llmModelInfoFromToolsJSON(row["tools_json"])}) }
+ 		return Result{Status:200,Body:page(items,next)},nil
+ 	})
+ }
+diff --git a/internal/backend/ai_provider.go b/internal/backend/ai_provider.go
+index 845f2ba..8ba382a 100644
+--- a/internal/backend/ai_provider.go
++++ b/internal/backend/ai_provider.go
+@@ -18,121 +18,331 @@ import (
+ )
+ 
+ type nativeAIAction struct {
+-	ActionID string `json:"actionId"`
++	ActionID   string `json:"actionId"`
+ 	EntityType string `json:"entityType"`
+-	Operation string `json:"operation"`
+-	Summary string `json:"summary"`
+-	Payload Object `json:"payload"`
++	Operation  string `json:"operation"`
++	Summary    string `json:"summary"`
++	Payload    Object `json:"payload"`
++}
++type nativeAIResult struct {
++	Text    string
++	Actions []nativeAIAction
++	Usage   Object
++	Model   string
++}
++type nativeProviderConfig struct {
++	Mode, Endpoint, APIKey, Model, Fixture, ASRModel, TTSModel string
++	Timeout                                                    time.Duration
++}
++type nativeProviderError struct {
++	Code      string
++	Retryable bool
++	Message   string
++}
++
++func (e *nativeProviderError) Error() string { return e.Message }
++func providerFailure(code, message string, retryable bool) error {
++	return &nativeProviderError{Code: code, Message: message, Retryable: retryable}
+ }
+-type nativeAIResult struct { Text string; Actions []nativeAIAction; Usage Object }
+-type nativeProviderConfig struct { Mode,Endpoint,APIKey,Model,Fixture,ASRModel string; Timeout time.Duration }
+-type nativeProviderError struct { Code string; Retryable bool; Message string }
+-func(e *nativeProviderError)Error()string{return e.Message}
+-func providerFailure(code,message string,retryable bool)error{return &nativeProviderError{Code:code,Message:message,Retryable:retryable}}
+-const maxProviderResponse = 4*1024*1024
+ 
+-func nativeProviderConfiguration()(nativeProviderConfig,error){
+-	c:=nativeProviderConfig{Mode:strings.ToLower(strings.TrimSpace(os.Getenv("GROWDESK_AI_PROVIDER"))),Timeout:10*time.Second,Model:strings.TrimSpace(os.Getenv("GROWDESK_AI_MODEL")),ASRModel:strings.TrimSpace(os.Getenv("GROWDESK_ASR_MODEL"))}
+-	if raw:=os.Getenv("GROWDESK_AI_TIMEOUT_MS");raw!=""{n,e:=strconv.ParseInt(raw,10,64);if e!=nil||n<100||n>180000{return c,apiError(500,"AI_PROVIDER_CONFIG_INVALID","AI timeout must be between 100 and 180000 milliseconds")};c.Timeout=time.Duration(n)*time.Millisecond}
+-	if c.Mode=="fixture"{c.Fixture=os.Getenv("GROWDESK_AI_FIXTURE_RESPONSE");if c.Fixture==""{c.Fixture=os.Getenv("GROWDESK_AI_FIXTURE_TEXT")};if c.Fixture!=""{return c,nil}}
+-	if c.Mode=="openai"||c.Mode=="compat"{c.Mode="openai-compatible"}
+-	if c.Mode=="openai-compatible"{
+-		c.APIKey=strings.TrimSpace(os.Getenv("GROWDESK_AI_API_KEY"));if c.APIKey==""{c.APIKey=strings.TrimSpace(os.Getenv("AI_API_KEY"))};if c.APIKey==""{c.APIKey=strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))}
+-		u,err:=url.Parse(strings.TrimSpace(os.Getenv("GROWDESK_AI_BASE_URL")))
+-		if err==nil&&u.Hostname()!=""&&(u.Scheme=="https"||u.Scheme=="http")&&u.User==nil&&u.RawQuery==""&&u.Fragment==""&&c.APIKey!=""{
+-			u.Path=strings.TrimRight(u.Path,"/");if !strings.HasSuffix(u.Path,"/chat/completions"){u.Path+="/chat/completions"};c.Endpoint=u.String()
+-			if c.Model==""{c.Model="gpt-4o-mini"};if c.ASRModel==""{c.ASRModel="whisper-1"};return c,nil
+-		}
+-	}
+-	return c,apiError(503,"AI_PROVIDER_NOT_CONFIGURED","Configure an approved AI provider, or an explicit isolated-test fixture")
++const maxProviderResponse = 4 * 1024 * 1024
++
++func nativeProviderConfiguration() (nativeProviderConfig, error) {
++	c := nativeProviderConfig{Mode: strings.ToLower(strings.TrimSpace(os.Getenv("GROWDESK_AI_PROVIDER"))), Timeout: 10 * time.Second,
++		Model: strings.TrimSpace(os.Getenv("GROWDESK_AI_MODEL")), ASRModel: strings.TrimSpace(os.Getenv("GROWDESK_ASR_MODEL")),
++		TTSModel: strings.TrimSpace(os.Getenv("GROWDESK_TTS_MODEL"))}
++	if c.TTSModel == "" {
++		c.TTSModel = "tts-1"
++	}
++	if raw := os.Getenv("GROWDESK_AI_TIMEOUT_MS"); raw != "" {
++		n, e := strconv.ParseInt(raw, 10, 64)
++		if e != nil || n < 100 || n > 180000 {
++			return c, apiError(500, "AI_PROVIDER_CONFIG_INVALID", "AI timeout must be between 100 and 180000 milliseconds")
++		}
++		c.Timeout = time.Duration(n) * time.Millisecond
++	}
++	if c.Mode == "fixture" {
++		c.Fixture = os.Getenv("GROWDESK_AI_FIXTURE_RESPONSE")
++		if c.Fixture == "" {
++			c.Fixture = os.Getenv("GROWDESK_AI_FIXTURE_TEXT")
++		}
++		if c.Fixture != "" {
++			return c, nil
++		}
++	}
++	if c.Mode == "openai" || c.Mode == "compat" {
++		c.Mode = "openai-compatible"
++	}
++	if c.Mode == "openai-compatible" {
++		c.APIKey = strings.TrimSpace(os.Getenv("GROWDESK_AI_API_KEY"))
++		if c.APIKey == "" {
++			c.APIKey = strings.TrimSpace(os.Getenv("AI_API_KEY"))
++		}
++		if c.APIKey == "" {
++			c.APIKey = strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
++		}
++		u, err := url.Parse(strings.TrimSpace(os.Getenv("GROWDESK_AI_BASE_URL")))
++		if err == nil && u.Hostname() != "" && (u.Scheme == "https" || u.Scheme == "http") && u.User == nil && u.RawQuery == "" && u.Fragment == "" && c.APIKey != "" {
++			u.Path = strings.TrimRight(u.Path, "/")
++			if !strings.HasSuffix(u.Path, "/chat/completions") {
++				u.Path += "/chat/completions"
++			}
++			c.Endpoint = u.String()
++			if c.Model == "" {
++				c.Model = "gpt-4o-mini"
++			}
++			if c.ASRModel == "" {
++				c.ASRModel = "whisper-1"
++			}
++			return c, nil
++		}
++	}
++	return c, apiError(503, "AI_PROVIDER_NOT_CONFIGURED", "Configure an approved AI provider, or an explicit isolated-test fixture")
+ }
+ 
+-func providerHTTPClient(timeout time.Duration)*http.Client{
+-	return &http.Client{Timeout:timeout,Transport:&http.Transport{Proxy:http.ProxyFromEnvironment,DialContext:(&net.Dialer{Timeout:5*time.Second,KeepAlive:30*time.Second}).DialContext,TLSHandshakeTimeout:5*time.Second,ResponseHeaderTimeout:timeout,IdleConnTimeout:30*time.Second,MaxIdleConns:8,MaxIdleConnsPerHost:4,MaxConnsPerHost:8},CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
++func providerHTTPClient(timeout time.Duration) *http.Client {
++	return &http.Client{Timeout: timeout, Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, DialContext: (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext, TLSHandshakeTimeout: 5 * time.Second, ResponseHeaderTimeout: timeout, IdleConnTimeout: 30 * time.Second, MaxIdleConns: 8, MaxIdleConnsPerHost: 4, MaxConnsPerHost: 8}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+ }
+ 
+-var actionUUID=regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+-func parseNativeAssistant(raw string)(nativeAIResult,error){
+-	out:=nativeAIResult{Text:raw,Actions:[]nativeAIAction{}}
+-	if len(raw)>maxProviderResponse{return out,providerFailure("AI_PROVIDER_INVALID_RESPONSE","AI response exceeds the size budget",false)}
+-	normalized:=strings.TrimSpace(raw)
+-	if strings.HasPrefix(normalized,"```")&&strings.HasSuffix(normalized,"```"){normalized=strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(normalized,"```"),"```"));normalized=strings.TrimSpace(strings.TrimPrefix(normalized,"json"))}
++var actionUUID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
++
++func parseNativeAssistant(raw string) (nativeAIResult, error) {
++	out := nativeAIResult{Text: raw, Actions: []nativeAIAction{}}
++	if len(raw) > maxProviderResponse {
++		return out, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI response exceeds the size budget", false)
++	}
++	normalized := strings.TrimSpace(raw)
++	if strings.HasPrefix(normalized, "```") && strings.HasSuffix(normalized, "```") {
++		normalized = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(normalized, "```"), "```"))
++		normalized = strings.TrimSpace(strings.TrimPrefix(normalized, "json"))
++	}
+ 	// Ordinary text is a supported read-only answer. Structured JSON must be
+ 	// a complete value before any action fields are interpreted.
+-	if !json.Valid([]byte(normalized)){return out,nil}
++	if !json.Valid([]byte(normalized)) {
++		return out, nil
++	}
+ 	var object Object
+-	if err:=decodeJSON([]byte(normalized),&object);err!=nil||object==nil{return out,nil}
+-	out.Text=text(object["text"]);out.Usage=obj(object["usage"])
+-	actions:=object["actions"];if actions==nil{actions=object["proposedActions"]};if actions==nil{return out,nil}
+-	items,ok:=actions.([]any);if !ok||len(items)>32{return out,providerFailure("AI_PROVIDER_INVALID_RESPONSE","Provider returned an invalid action list",false)}
+-	seen:=map[string]bool{}
+-	for _,item:=range items{
+-		a:=obj(item);action:=nativeAIAction{ActionID:text(a["actionId"]),EntityType:text(a["entityType"]),Operation:text(a["operation"]),Summary:text(a["summary"]),Payload:obj(a["payload"])}
+-		if !actionUUID.MatchString(action.ActionID)||seen[action.ActionID]||action.EntityType==""||action.Operation==""||action.Summary==""||action.Payload==nil{return out,providerFailure("AI_PROVIDER_INVALID_RESPONSE","Provider returned an invalid or duplicate action",false)}
+-		seen[action.ActionID]=true;out.Actions=append(out.Actions,action)
+-	}
+-	return out,nil
++	if err := decodeJSON([]byte(normalized), &object); err != nil || object == nil {
++		return out, nil
++	}
++	out.Text = text(object["text"])
++	out.Usage = obj(object["usage"])
++	actions := object["actions"]
++	if actions == nil {
++		actions = object["proposedActions"]
++	}
++	if actions == nil {
++		return out, nil
++	}
++	items, ok := actions.([]any)
++	if !ok || len(items) > 32 {
++		return out, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "Provider returned an invalid action list", false)
++	}
++	seen := map[string]bool{}
++	for _, item := range items {
++		a := obj(item)
++		action := nativeAIAction{ActionID: text(a["actionId"]), EntityType: text(a["entityType"]), Operation: text(a["operation"]), Summary: text(a["summary"]), Payload: obj(a["payload"])}
++		if !actionUUID.MatchString(action.ActionID) || seen[action.ActionID] || action.EntityType == "" || action.Operation == "" || action.Summary == "" || action.Payload == nil {
++			return out, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "Provider returned an invalid or duplicate action", false)
++		}
++		seen[action.ActionID] = true
++		out.Actions = append(out.Actions, action)
++	}
++	return out, nil
+ }
+ 
+-func callNativeAI(ctx context.Context,c nativeProviderConfig,sessionID,babyID,message string,attachments []string,delta func(string)error)(nativeAIResult,error){
+-	if len(message)>256*1024||len(attachments)>16{return nativeAIResult{},providerFailure("AI_INPUT_TOO_LARGE","AI input exceeds the configured budget",false)}
+-	if c.Mode=="fixture"{
+-		select{case<-ctx.Done():return nativeAIResult{},ctx.Err();default:}
+-		if c.Fixture==""{return nativeAIResult{},providerFailure("AI_PROVIDER_NOT_CONFIGURED","Explicit fixture content is required",false)}
+-		result,err:=parseNativeAssistant(c.Fixture);if err==nil&&delta!=nil&&result.Text!=""{err=delta(result.Text)};return result,err
+-	}
+-	if c.Mode!="openai-compatible"||c.Endpoint==""||c.APIKey==""{return nativeAIResult{},providerFailure("AI_PROVIDER_NOT_CONFIGURED","AI provider is unavailable",false)}
+-	requestBody:=Object{"model":c.Model,"stream":true,"messages":[]Object{{"role":"system","content":"You are GrowDesk's private baby-care assistant. Return JSON with a text string and an actions array. Use an empty actions array for read-only answers. Actions are proposals only; never claim a write has occurred. The server supplies the authorization scope."},{"role":"user","content":message}},"metadata":Object{"sessionId":sessionID,"babyId":babyID,"attachmentIds":attachments}}
+-	raw,err:=jsonBytes(requestBody);if err!=nil{return nativeAIResult{},err}
+-	ctx,cancel:=context.WithTimeout(ctx,c.Timeout);defer cancel()
+-	req,err:=http.NewRequestWithContext(ctx,http.MethodPost,c.Endpoint,bytes.NewReader(raw));if err!=nil{return nativeAIResult{},providerFailure("AI_PROVIDER_CONFIG_INVALID","Invalid AI endpoint",false)}
+-	req.Header.Set("Content-Type","application/json");req.Header.Set("Authorization","Bearer "+c.APIKey)
+-	client:=providerHTTPClient(c.Timeout);defer client.CloseIdleConnections()
+-	response,err:=client.Do(req)
+-	if err!=nil{return nativeAIResult{},nativeProviderRequestError(ctx,err)}
++func callNativeAI(ctx context.Context, c nativeProviderConfig, sessionID, babyID, message string, attachments []string, delta func(string) error) (nativeAIResult, error) {
++	if len(message) > 256*1024 || len(attachments) > 16 {
++		return nativeAIResult{}, providerFailure("AI_INPUT_TOO_LARGE", "AI input exceeds the configured budget", false)
++	}
++	if c.Mode == "fixture" {
++		select {
++		case <-ctx.Done():
++			return nativeAIResult{}, ctx.Err()
++		default:
++		}
++		if c.Fixture == "" {
++			return nativeAIResult{}, providerFailure("AI_PROVIDER_NOT_CONFIGURED", "Explicit fixture content is required", false)
++		}
++		result, err := parseNativeAssistant(c.Fixture)
++		if err == nil && delta != nil && result.Text != "" {
++			err = delta(result.Text)
++		}
++		return result, err
++	}
++	if c.Mode != "openai-compatible" || c.Endpoint == "" || c.APIKey == "" {
++		return nativeAIResult{}, providerFailure("AI_PROVIDER_NOT_CONFIGURED", "AI provider is unavailable", false)
++	}
++	requestBody := Object{"model": c.Model, "stream": true, "messages": []Object{{"role": "system", "content": "You are GrowDesk's private baby-care assistant. Return JSON with a text string and an actions array. Use an empty actions array for read-only answers. Actions are proposals only; never claim a write has occurred. The server supplies the authorization scope."}, {"role": "user", "content": message}}, "metadata": Object{"sessionId": sessionID, "babyId": babyID, "attachmentIds": attachments}}
++	raw, err := jsonBytes(requestBody)
++	if err != nil {
++		return nativeAIResult{}, err
++	}
++	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
++	defer cancel()
++	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.Endpoint, bytes.NewReader(raw))
++	if err != nil {
++		return nativeAIResult{}, providerFailure("AI_PROVIDER_CONFIG_INVALID", "Invalid AI endpoint", false)
++	}
++	req.Header.Set("Content-Type", "application/json")
++	req.Header.Set("Authorization", "Bearer "+c.APIKey)
++	client := providerHTTPClient(c.Timeout)
++	defer client.CloseIdleConnections()
++	response, err := client.Do(req)
++	if err != nil {
++		return nativeAIResult{}, nativeProviderRequestError(ctx, err)
++	}
+ 	defer response.Body.Close()
+-	if response.StatusCode<200||response.StatusCode>=300{code:="AI_PROVIDER_HTTP_ERROR";if response.StatusCode==401||response.StatusCode==403{code="AI_PROVIDER_AUTH_FAILED"};return nativeAIResult{},providerFailure(code,fmt.Sprintf("AI provider returned HTTP %d",response.StatusCode),response.StatusCode==408||response.StatusCode==409||response.StatusCode==429||response.StatusCode>=500)}
+-	if strings.Contains(strings.ToLower(response.Header.Get("Content-Type")),"text/event-stream"){return readNativeAIStream(response.Body,delta)}
+-	body,err:=io.ReadAll(io.LimitReader(response.Body,maxProviderResponse+1));if err!=nil{return nativeAIResult{},err};if len(body)>maxProviderResponse{return nativeAIResult{},providerFailure("AI_PROVIDER_INVALID_RESPONSE","AI response exceeds the size budget",false)}
+-	var object Object;if err=decodeJSON(body,&object);err!=nil{return nativeAIResult{},providerFailure("AI_PROVIDER_INVALID_RESPONSE","AI provider returned malformed JSON",false)}
+-	choices,ok:=object["choices"].([]any);if !ok||len(choices)==0{return nativeAIResult{},providerFailure("AI_PROVIDER_INVALID_RESPONSE","AI provider returned no choices",false)}
+-	content:=text(obj(obj(choices[0])["message"])["content"])
+-	result,err:=parseNativeAssistant(content);if err!=nil{return result,err};if result.Text==""{result.Text=content};result.Usage=obj(object["usage"])
+-	if delta!=nil&&result.Text!=""{err=delta(result.Text)};return result,err
++	if response.StatusCode < 200 || response.StatusCode >= 300 {
++		code := "AI_PROVIDER_HTTP_ERROR"
++		if response.StatusCode == 401 || response.StatusCode == 403 {
++			code = "AI_PROVIDER_AUTH_FAILED"
++		}
++		return nativeAIResult{}, providerFailure(code, fmt.Sprintf("AI provider returned HTTP %d", response.StatusCode), response.StatusCode == 408 || response.StatusCode == 409 || response.StatusCode == 429 || response.StatusCode >= 500)
++	}
++	if strings.Contains(strings.ToLower(response.Header.Get("Content-Type")), "text/event-stream") {
++		result, e := readNativeAIStream(response.Body, delta)
++		if result.Model == "" {
++			result.Model = c.Model
++		}
++		return result, e
++	}
++	body, err := io.ReadAll(io.LimitReader(response.Body, maxProviderResponse+1))
++	if err != nil {
++		return nativeAIResult{}, err
++	}
++	if len(body) > maxProviderResponse {
++		return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI response exceeds the size budget", false)
++	}
++	var object Object
++	if err = decodeJSON(body, &object); err != nil {
++		return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI provider returned malformed JSON", false)
++	}
++	choices, ok := object["choices"].([]any)
++	if !ok || len(choices) == 0 {
++		return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI provider returned no choices", false)
++	}
++	content := text(obj(obj(choices[0])["message"])["content"])
++	result, err := parseNativeAssistant(content)
++	if err != nil {
++		return result, err
++	}
++	if result.Text == "" {
++		result.Text = content
++	}
++	result.Usage = obj(object["usage"])
++	result.Model = text(object["model"])
++	if result.Model == "" {
++		result.Model = c.Model
++	}
++	if delta != nil && result.Text != "" {
++		err = delta(result.Text)
++	}
++	return result, err
+ }
+ 
+ // Stream chunks are processed as they arrive. The byte, line and aggregate
+ // budgets bound memory; cancellation closes the HTTP body through its context.
+-func readNativeAIStream(reader io.Reader,delta func(string)error)(nativeAIResult,error){
+-	limited:=&io.LimitedReader{R:reader,N:maxProviderResponse+1}
+-	scanner:=bufio.NewScanner(limited);scanner.Buffer(make([]byte,4096),256*1024)
++func readNativeAIStream(reader io.Reader, delta func(string) error) (nativeAIResult, error) {
++	limited := &io.LimitedReader{R: reader, N: maxProviderResponse + 1}
++	scanner := bufio.NewScanner(limited)
++	scanner.Buffer(make([]byte, 4096), 256*1024)
+ 	var frame []string
+-	var content,arguments strings.Builder
++	var content, arguments strings.Builder
+ 	var usage Object
+-	done:=false
+-	consume:=func()error{
+-		if len(frame)==0{return nil};data:=strings.Join(frame,"\n");frame=nil
+-		if data=="[DONE]"{done=true;return nil}
+-		var object Object;if err:=decodeJSON([]byte(data),&object);err!=nil{return providerFailure("AI_PROVIDER_INVALID_RESPONSE","Malformed AI streaming JSON",false)}
+-		if value:=obj(object["usage"]);value!=nil{usage=value}
+-		choices,_:=object["choices"].([]any);if len(choices)==0{return nil}
+-		chunk:=obj(obj(choices[0])["delta"]);textDelta:=text(chunk["content"])
++	var model string
++	done := false
++	consume := func() error {
++		if len(frame) == 0 {
++			return nil
++		}
++		data := strings.Join(frame, "\n")
++		frame = nil
++		if data == "[DONE]" {
++			done = true
++			return nil
++		}
++		var object Object
++		if err := decodeJSON([]byte(data), &object); err != nil {
++			return providerFailure("AI_PROVIDER_INVALID_RESPONSE", "Malformed AI streaming JSON", false)
++		}
++		if value := obj(object["usage"]); value != nil {
++			usage = value
++		}
++		if value := text(object["model"]); value != "" {
++			model = value
++		}
++		choices, _ := object["choices"].([]any)
++		if len(choices) == 0 {
++			return nil
++		}
++		chunk := obj(obj(choices[0])["delta"])
++		textDelta := text(chunk["content"])
+ 		content.WriteString(textDelta)
+-		if calls,ok:=chunk["tool_calls"].([]any);ok{for _,call:=range calls{arguments.WriteString(text(obj(obj(call)["function"])["arguments"]))}}
+-		if content.Len()+arguments.Len()>maxProviderResponse{return providerFailure("AI_PROVIDER_INVALID_RESPONSE","AI output exceeds the size budget",false)}
+-		if delta!=nil&&textDelta!=""{return delta(textDelta)};return nil
+-	}
+-	for scanner.Scan(){line:=scanner.Text();if line==""{if err:=consume();err!=nil{return nativeAIResult{},err};if done{break}}else if strings.HasPrefix(line,"data:"){frame=append(frame,strings.TrimLeft(strings.TrimPrefix(line,"data:")," "))}}
+-	if err:=scanner.Err();err!=nil{return nativeAIResult{},providerFailure("AI_PROVIDER_INVALID_RESPONSE","AI stream exceeded its line budget or was interrupted",false)}
+-	if limited.N<=0{return nativeAIResult{},providerFailure("AI_PROVIDER_INVALID_RESPONSE","AI stream exceeds the byte budget",false)}
+-	if err:=consume();err!=nil{return nativeAIResult{},err}
+-	if !done{return nativeAIResult{},providerFailure("AI_PROVIDER_INVALID_RESPONSE","AI stream ended without its completion marker",true)}
+-	result,err:=parseNativeAssistant(content.String());if err!=nil{return result,err}
+-	if result.Text==""{result.Text=content.String()};result.Usage=usage
+-	if arguments.Len()>0{
+-		var tool any;if err:=decodeJSON([]byte(arguments.String()),&tool);err!=nil{return result,providerFailure("AI_PROVIDER_INVALID_RESPONSE","Malformed AI tool arguments",false)}
+-		if obj(tool)==nil{tool=Object{"actions":tool}}
+-		raw,err:=jsonText(tool);if err!=nil{return result,err};parsed,err:=parseNativeAssistant(raw);if err!=nil{return result,err};result.Actions=parsed.Actions
+-	}
+-	return result,nil
++		if calls, ok := chunk["tool_calls"].([]any); ok {
++			for _, call := range calls {
++				arguments.WriteString(text(obj(obj(call)["function"])["arguments"]))
++			}
++		}
++		if content.Len()+arguments.Len() > maxProviderResponse {
++			return providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI output exceeds the size budget", false)
++		}
++		if delta != nil && textDelta != "" {
++			return delta(textDelta)
++		}
++		return nil
++	}
++	for scanner.Scan() {
++		line := scanner.Text()
++		if line == "" {
++			if err := consume(); err != nil {
++				return nativeAIResult{}, err
++			}
++			if done {
++				break
++			}
++		} else if strings.HasPrefix(line, "data:") {
++			frame = append(frame, strings.TrimLeft(strings.TrimPrefix(line, "data:"), " "))
++		}
++	}
++	if err := scanner.Err(); err != nil {
++		return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI stream exceeded its line budget or was interrupted", false)
++	}
++	if limited.N <= 0 {
++		return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI stream exceeds the byte budget", false)
++	}
++	if err := consume(); err != nil {
++		return nativeAIResult{}, err
++	}
++	if !done {
++		return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI stream ended without its completion marker", true)
++	}
++	result, err := parseNativeAssistant(content.String())
++	if err != nil {
++		return result, err
++	}
++	if result.Text == "" {
++		result.Text = content.String()
++	}
++	result.Usage = usage
++	result.Model = model
++	if arguments.Len() > 0 {
++		var tool any
++		if err := decodeJSON([]byte(arguments.String()), &tool); err != nil {
++			return result, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "Malformed AI tool arguments", false)
++		}
++		if obj(tool) == nil {
++			tool = Object{"actions": tool}
++		}
++		raw, err := jsonText(tool)
++		if err != nil {
++			return result, err
++		}
++		parsed, err := parseNativeAssistant(raw)
++		if err != nil {
++			return result, err
++		}
++		result.Actions = parsed.Actions
++	}
++	return result, nil
+ }
+diff --git a/internal/backend/ai_run_commands.go b/internal/backend/ai_run_commands.go
+index 72c20ce..06d0681 100644
+--- a/internal/backend/ai_run_commands.go
++++ b/internal/backend/ai_run_commands.go
+@@ -566,7 +566,8 @@ func (s *Server) confirmNativeAIRun(ctx context.Context, r *Request) (Result, er
+ 		}
+ 	}
+ 	lease := nativeTaskLease{ID: r.Params["id"]}
+-	result := Object{"confirmationHash": requestDigest, "appliedActionCount": 1, "actionIds": ids, "feedingId": outcome.Entity["id"]}
++	result := Object{"confirmationHash": requestDigest, "appliedActionCount": 1, "actionIds": ids, "feedingId": outcome.Entity["id"],
++		"llm": sanitizeModelInfo(obj(task["result_ref"])["llm"]), "asr": sanitizeModelInfo(obj(task["result_ref"])["asr"])}
+ 	if err = terminalNativeTask(ctx, tx, lease, "succeeded", result); err != nil {
+ 		return Result{}, err
+ 	}
+diff --git a/internal/backend/ai_run_reads.go b/internal/backend/ai_run_reads.go
+index 57694c0..bb9d0f5 100644
+--- a/internal/backend/ai_run_reads.go
++++ b/internal/backend/ai_run_reads.go
+@@ -12,86 +12,193 @@ import (
+ 	"github.com/jackc/pgx/v5"
+ )
+ 
+-func (s *Server) registerAIRunReads(){
+-	s.Register("getAiRun",false,s.getNativeAIRun)
+-	s.Register("getAiRunEvents",false,s.getNativeAIRunEvents)
++func (s *Server) registerAIRunReads() {
++	s.Register("getAiRun", false, s.getNativeAIRun)
++	s.Register("getAiRunEvents", false, s.getNativeAIRunEvents)
+ }
+ 
+-func readOwnedAIRun(ctx context.Context,q Querier,userID,id string)(Object,error){
+-	row,err:=one(ctx,q,`SELECT to_jsonb(r)||jsonb_build_object('__task',to_jsonb(t))
++func readOwnedAIRun(ctx context.Context, q Querier, userID, id string) (Object, error) {
++	row, err := one(ctx, q, `SELECT to_jsonb(r)||jsonb_build_object('__task',to_jsonb(t))
+ 		FROM ai_runs r JOIN task_executions t ON t.id=r.id JOIN users u ON u.id=r.user_id AND u.deleted_at IS NULL
+-		WHERE r.id=$1 AND r.user_id=$2`,id,userID)
+-	if errors.Is(err,pgx.ErrNoRows){return nil,notFound("AiRun",id)};if err!=nil{return nil,err}
+-	if baby:=text(row["baby_id"]);baby!=""{if _,err=babyScope(ctx,q,userID,baby,false);err!=nil{return nil,err}}
+-	return row,nil
++		WHERE r.id=$1 AND r.user_id=$2`, id, userID)
++	if errors.Is(err, pgx.ErrNoRows) {
++		return nil, notFound("AiRun", id)
++	}
++	if err != nil {
++		return nil, err
++	}
++	if baby := text(row["baby_id"]); baby != "" {
++		if _, err = babyScope(ctx, q, userID, baby, false); err != nil {
++			return nil, err
++		}
++	}
++	return row, nil
++}
++
++func aiRunReadDTO(row Object) Object {
++	task := obj(row["__task"])
++	result := obj(task["result_ref"])
++	attempt := integer(task["attempt"])
++	if attempt < 1 {
++		attempt = 1
++	}
++	return Object{"id": row["id"], "sessionId": row["session_id"], "userId": row["user_id"], "babyId": row["baby_id"],
++		"status": task["status"], "attempt": attempt, "lastEventSeq": text(row["last_event_seq"]), "resultSummary": row["result_summary"], "proposedPlan": row["proposed_plan"], "llm": sanitizeModelInfo(result["llm"]), "asr": sanitizeModelInfo(result["asr"]),
++		"errorCode": row["error_code"], "errorMessage": row["error_message"], "createdAt": isoValue(task["created_at"]), "startedAt": isoValue(row["started_at"]), "finishedAt": isoValue(row["finished_at"])}
+ }
+ 
+-func aiRunReadDTO(row Object)Object{
+-	task:=obj(row["__task"]);attempt:=integer(task["attempt"]);if attempt<1{attempt=1}
+-	return Object{"id":row["id"],"sessionId":row["session_id"],"userId":row["user_id"],"babyId":row["baby_id"],
+-		"status":task["status"],"attempt":attempt,"lastEventSeq":text(row["last_event_seq"]),"resultSummary":row["result_summary"],"proposedPlan":row["proposed_plan"],
+-		"errorCode":row["error_code"],"errorMessage":row["error_message"],"createdAt":isoValue(task["created_at"]),"startedAt":isoValue(row["started_at"]),"finishedAt":isoValue(row["finished_at"])}
++func (s *Server) getNativeAIRun(ctx context.Context, r *Request) (Result, error) {
++	return s.readSnapshot(ctx, func(q Querier) (Result, error) {
++		row, err := readOwnedAIRun(ctx, q, r.Principal.UserID, r.Params["id"])
++		if err != nil {
++			return Result{}, err
++		}
++		return ok(aiRunReadDTO(row))
++	})
+ }
+ 
+-func (s *Server) getNativeAIRun(ctx context.Context,r *Request)(Result,error){
+-	return s.readSnapshot(ctx,func(q Querier)(Result,error){row,err:=readOwnedAIRun(ctx,q,r.Principal.UserID,r.Params["id"]);if err!=nil{return Result{},err};return ok(aiRunReadDTO(row))})
++func aiEventCursor(raw string) (int64, bool, error) {
++	raw = strings.TrimSpace(raw)
++	if raw == "" {
++		return 0, false, nil
++	}
++	for _, c := range raw {
++		if c < '0' || c > '9' {
++			return 0, false, apiError(400, "INVALID_EVENT_CURSOR", "SSE event cursor must be a non-negative integer")
++		}
++	}
++	n, err := strconv.ParseInt(raw, 10, 64)
++	if err != nil {
++		return 0, false, apiError(400, "INVALID_EVENT_CURSOR", "SSE event cursor exceeds the database range")
++	}
++	return n, true, nil
+ }
+ 
+-func aiEventCursor(raw string)(int64,bool,error){
+-	raw=strings.TrimSpace(raw);if raw==""{return 0,false,nil}
+-	for _,c:=range raw{if c<'0'||c>'9'{return 0,false,apiError(400,"INVALID_EVENT_CURSOR","SSE event cursor must be a non-negative integer")}}
+-	n,err:=strconv.ParseInt(raw,10,64);if err!=nil{return 0,false,apiError(400,"INVALID_EVENT_CURSOR","SSE event cursor exceeds the database range")};return n,true,nil
++type aiEventReadBatch struct {
++	Events    []Object
++	Terminal  bool
++	HighWater int64
+ }
+ 
+-type aiEventReadBatch struct{Events []Object;Terminal bool;HighWater int64}
+-func (s *Server) readAIEventBatch(ctx context.Context,userID,runID string,after int64)(aiEventReadBatch,error){
+-	batch:=aiEventReadBatch{Events:[]Object{}}
+-	_,err:=s.readSnapshot(ctx,func(q Querier)(Result,error){
+-		run,err:=readOwnedAIRun(ctx,q,userID,runID);if err!=nil{return Result{},err}
+-		task:=obj(run["__task"]);status:=text(task["status"]);batch.Terminal=status=="succeeded"||status=="failed"||status=="cancelled";batch.HighWater=integer(run["last_event_seq"])
+-		fallback:=integer(task["attempt"]);if fallback<1{fallback=1}
++func (s *Server) readAIEventBatch(ctx context.Context, userID, runID string, after int64) (aiEventReadBatch, error) {
++	batch := aiEventReadBatch{Events: []Object{}}
++	_, err := s.readSnapshot(ctx, func(q Querier) (Result, error) {
++		run, err := readOwnedAIRun(ctx, q, userID, runID)
++		if err != nil {
++			return Result{}, err
++		}
++		task := obj(run["__task"])
++		status := text(task["status"])
++		batch.Terminal = status == "succeeded" || status == "failed" || status == "cancelled"
++		batch.HighWater = integer(run["last_event_seq"])
++		fallback := integer(task["attempt"])
++		if fallback < 1 {
++			fallback = 1
++		}
+ 		// Small internal batches bound per-stream memory independently of the
+ 		// total retained history. Every batch rechecks current permissions.
+-		rows,err:=many(ctx,q,`SELECT to_jsonb(e) FROM ai_run_events e WHERE run_id=$1 AND sequence>$2 AND sequence<=$3 ORDER BY sequence ASC LIMIT 8`,runID,after,batch.HighWater)
+-		if err!=nil{return Result{},err}
+-		for _,row:=range rows{
+-			payload:=copyObject(obj(row["payload"]));attempt:=integer(payload["attempt"]);if attempt<1{attempt=fallback};delete(payload,"attempt")
+-			item:=Object{"runId":runID,"seq":text(row["sequence"]),"attempt":attempt,"type":row["event_type"],"payload":payload}
+-			raw,err:=jsonBytes(item);if err!=nil{return Result{},err};if len(raw)>256*1024{return Result{},apiError(503,"AI_EVENT_TOO_LARGE","Stored AI event exceeds the streaming budget")}
+-			batch.Events=append(batch.Events,item)
++		rows, err := many(ctx, q, `SELECT to_jsonb(e) FROM ai_run_events e WHERE run_id=$1 AND sequence>$2 AND sequence<=$3 ORDER BY sequence ASC LIMIT 8`, runID, after, batch.HighWater)
++		if err != nil {
++			return Result{}, err
+ 		}
+-		return Result{},nil
++		for _, row := range rows {
++			payload := copyObject(obj(row["payload"]))
++			attempt := integer(payload["attempt"])
++			if attempt < 1 {
++				attempt = fallback
++			}
++			delete(payload, "attempt")
++			item := Object{"runId": runID, "seq": text(row["sequence"]), "attempt": attempt, "type": row["event_type"], "payload": payload}
++			raw, err := jsonBytes(item)
++			if err != nil {
++				return Result{}, err
++			}
++			if len(raw) > 256*1024 {
++				return Result{}, apiError(503, "AI_EVENT_TOO_LARGE", "Stored AI event exceeds the streaming budget")
++			}
++			batch.Events = append(batch.Events, item)
++		}
++		return Result{}, nil
+ 	})
+-	return batch,err
++	return batch, err
+ }
+ 
+-func writeNativeSSE(ctx context.Context,w http.ResponseWriter,frame []byte)error{
+-	controller:=http.NewResponseController(w)
+-	deadline:=time.Now().Add(5*time.Second);if limit,ok:=ctx.Deadline();ok&&limit.Before(deadline){deadline=limit}
+-	if err:=controller.SetWriteDeadline(deadline);err!=nil{return err}
+-	if _,err:=w.Write(frame);err!=nil{return err};return controller.Flush()
++func writeNativeSSE(ctx context.Context, w http.ResponseWriter, frame []byte) error {
++	controller := http.NewResponseController(w)
++	deadline := time.Now().Add(5 * time.Second)
++	if limit, ok := ctx.Deadline(); ok && limit.Before(deadline) {
++		deadline = limit
++	}
++	if err := controller.SetWriteDeadline(deadline); err != nil {
++		return err
++	}
++	if _, err := w.Write(frame); err != nil {
++		return err
++	}
++	return controller.Flush()
+ }
+ 
+-func (s *Server) getNativeAIRunEvents(ctx context.Context,r *Request)(Result,error){
+-	query,qPresent,err:=aiEventCursor(r.HTTP.URL.Query().Get("after"));if err!=nil{return Result{},err}
+-	header,hPresent,err:=aiEventCursor(r.HTTP.Header.Get("Last-Event-ID"));if err!=nil{return Result{},err}
+-	if qPresent&&hPresent&&query!=header{return Result{},apiError(400,"EVENT_CURSOR_CONFLICT","after and Last-Event-ID must identify the same cursor")}
+-	cursor:=query;if hPresent{cursor=header}
+-	batch,err:=s.readAIEventBatch(ctx,r.Principal.UserID,r.Params["id"],cursor);if err!=nil{return Result{},err}
+-	return Result{Status:200,Stream:func(w http.ResponseWriter)error{
+-		w.Header().Set("Content-Type","text/event-stream; charset=utf-8");w.Header().Set("Cache-Control","no-cache, no-transform");w.Header().Set("X-Accel-Buffering","no");w.WriteHeader(200)
+-		lastHeartbeat:=time.Now()
+-		for{
+-			for _,event:=range batch.Events{
+-				encoded,err:=jsonBytes(event);if err!=nil{return err}
+-				frame:=[]byte(fmt.Sprintf("id: %s\nevent: %s\ndata: %s\n\n",text(event["seq"]),text(event["type"]),encoded))
+-				if err=writeNativeSSE(ctx,w,frame);err!=nil{return err};cursor=integer(event["seq"])
++func (s *Server) getNativeAIRunEvents(ctx context.Context, r *Request) (Result, error) {
++	query, qPresent, err := aiEventCursor(r.HTTP.URL.Query().Get("after"))
++	if err != nil {
++		return Result{}, err
++	}
++	header, hPresent, err := aiEventCursor(r.HTTP.Header.Get("Last-Event-ID"))
++	if err != nil {
++		return Result{}, err
++	}
++	if qPresent && hPresent && query != header {
++		return Result{}, apiError(400, "EVENT_CURSOR_CONFLICT", "after and Last-Event-ID must identify the same cursor")
++	}
++	cursor := query
++	if hPresent {
++		cursor = header
++	}
++	batch, err := s.readAIEventBatch(ctx, r.Principal.UserID, r.Params["id"], cursor)
++	if err != nil {
++		return Result{}, err
++	}
++	return Result{Status: 200, Stream: func(w http.ResponseWriter) error {
++		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
++		w.Header().Set("Cache-Control", "no-cache, no-transform")
++		w.Header().Set("X-Accel-Buffering", "no")
++		w.WriteHeader(200)
++		lastHeartbeat := time.Now()
++		for {
++			for _, event := range batch.Events {
++				encoded, err := jsonBytes(event)
++				if err != nil {
++					return err
++				}
++				frame := []byte(fmt.Sprintf("id: %s\nevent: %s\ndata: %s\n\n", text(event["seq"]), text(event["type"]), encoded))
++				if err = writeNativeSSE(ctx, w, frame); err != nil {
++					return err
++				}
++				cursor = integer(event["seq"])
+ 			}
+ 			// Drain every retained terminal event, not just the first page.
+-			if batch.Terminal&&(cursor>=batch.HighWater||len(batch.Events)==0){return nil}
+-			if time.Since(lastHeartbeat)>=15*time.Second{if err:=writeNativeSSE(ctx,w,[]byte(": heartbeat\n\n"));err!=nil{return err};lastHeartbeat=time.Now()}
+-			if len(batch.Events)<8{timer:=time.NewTimer(250*time.Millisecond);select{case<-ctx.Done():timer.Stop();return ctx.Err();case<-timer.C:}}
+-			batch,err=s.readAIEventBatch(ctx,r.Principal.UserID,r.Params["id"],cursor);if err!=nil{return err}
++			if batch.Terminal && (cursor >= batch.HighWater || len(batch.Events) == 0) {
++				return nil
++			}
++			if time.Since(lastHeartbeat) >= 15*time.Second {
++				if err := writeNativeSSE(ctx, w, []byte(": heartbeat\n\n")); err != nil {
++					return err
++				}
++				lastHeartbeat = time.Now()
++			}
++			if len(batch.Events) < 8 {
++				timer := time.NewTimer(250 * time.Millisecond)
++				select {
++				case <-ctx.Done():
++					timer.Stop()
++					return ctx.Err()
++				case <-timer.C:
++				}
++			}
++			batch, err = s.readAIEventBatch(ctx, r.Principal.UserID, r.Params["id"], cursor)
++			if err != nil {
++				return err
++			}
+ 		}
+-	}},nil
++	}}, nil
+ }
+diff --git a/internal/backend/auth.go b/internal/backend/auth.go
+index ddd85d4..30672a1 100644
+--- a/internal/backend/auth.go
++++ b/internal/backend/auth.go
+@@ -245,6 +245,9 @@ func (s *Server) deleteCurrentUser(ctx context.Context, r *Request) (Result, err
+ 	if tag.RowsAffected() == 0 {
+ 		return Result{}, notFound("User", r.Principal.UserID)
+ 	}
++	if _, err = tx.Exec(ctx, "DELETE FROM llm_preferences WHERE user_id=$1", r.Principal.UserID); err != nil {
++		return Result{}, err
++	}
+ 	if _, err = tx.Exec(ctx, "UPDATE device_sessions SET revoked_at=NOW() WHERE user_id=$1 AND revoked_at IS NULL", r.Principal.UserID); err != nil {
+ 		return Result{}, err
+ 	}
+diff --git a/internal/backend/contract.go b/internal/backend/contract.go
+index 7713b45..967dd64 100644
+--- a/internal/backend/contract.go
++++ b/internal/backend/contract.go
+@@ -138,6 +138,14 @@ func schemaJSONValue(v any) any {
+ }
+ 
+ func (r *Route) Validate(req *http.Request, params map[string]string, body Object) error {
++	if r.OperationID == "upsertWebAiPreference" {
++		// The generic request normalizer removes additional properties to match
++		// the broader Ajv behavior. Preferences deliberately reject them instead:
++		// owner and provider connection fields must never be accepted from clients.
++		if err := rejectUnknownLlmPreferenceFields(body); err != nil {
++			return err
++		}
++	}
+ 	// The frozen food-plan route has a preValidation hook before its schema.
+ 	// Preserve the 409 precondition signal even for non-string/missing versions;
+ 	// clients must not treat a lost CAS precondition as an ordinary field error.
+diff --git a/internal/backend/foundation_test.go b/internal/backend/foundation_test.go
+index 9d18913..6b06076 100644
+--- a/internal/backend/foundation_test.go
++++ b/internal/backend/foundation_test.go
+@@ -42,7 +42,7 @@ func TestProductionConfigValidation(t *testing.T){
+ 		t.Fatal("short JWTSecret should be rejected in production")
+ 	}
+ }
+-func TestContractInventory(t *testing.T){c,err:=LoadContract();if err!=nil{t.Fatal(err)};if len(c.Routes)!=159{t.Fatalf("reference changed: %d operations",len(c.Routes))};r,p:=c.Match("GET","/api/v1/families/invites/preview");if r==nil||r.OperationID!="previewFamilyInvite"||len(p)!=0{t.Fatal("literal route did not take precedence")};r,p=c.Match("PATCH","/api/v1/babies/00000000-0000-4000-8000-000000000001/records/feeding/00000000-0000-4000-8000-000000000002");if r==nil||r.OperationID!="updateFeedingRecord"||p["babyId"]==""{t.Fatal("parameter route mismatch")}}
++func TestContractInventory(t *testing.T){c,err:=LoadContract();if err!=nil{t.Fatal(err)};if len(c.Routes)!=161{t.Fatalf("reference changed: %d operations",len(c.Routes))};r,p:=c.Match("GET","/api/v1/families/invites/preview");if r==nil||r.OperationID!="previewFamilyInvite"||len(p)!=0{t.Fatal("literal route did not take precedence")};r,p=c.Match("PATCH","/api/v1/babies/00000000-0000-4000-8000-000000000001/records/feeding/00000000-0000-4000-8000-000000000002");if r==nil||r.OperationID!="updateFeedingRecord"||p["babyId"]==""{t.Fatal("parameter route mismatch")}}
+ func TestSessionCipher(t *testing.T){s:=&Server{Config:Config{SessionEncryptionKey:strings.Repeat("x",40)}};encrypted,err:=s.sealSession("test_secret","test:one");if err!=nil{t.Fatal(err)};if strings.Contains(encrypted,"test_secret"){t.Fatal("plaintext escaped")};plain,err:=s.openSession(encrypted,"test:one");if err!=nil||plain!="test_secret"{t.Fatal("round trip failed")};if _,err=s.openSession(encrypted,"test:two");err==nil{t.Fatal("cross-purpose ciphertext accepted")};if _,err=s.openSession("go:v1:broken","test:one");err==nil{t.Fatal("malformed cipher accepted")}}
+ func TestAccessTokenClaims(t *testing.T){secret:=strings.Repeat("s",40);s:=&Server{Config:Config{JWTSecret:secret}};token,err:=s.signAccess("test_user","test_session",nil);if err!=nil{t.Fatal(err)};parsed,err:=jwt.Parse(token,func(t *jwt.Token)(any,error){return []byte(secret),nil},jwt.WithValidMethods([]string{"HS256"}),jwt.WithIssuer("growdesk-api"),jwt.WithAudience("baby-panel-api"));if err!=nil||!parsed.Valid{t.Fatal(err)};claims:=parsed.Claims.(jwt.MapClaims);if claims["typ"]!="at+jwt"||claims["sid"]!="test_session"||claims["deviceLabel"]!=nil{t.Fatal("reference claim shape differs")};expiry,_:=claims.GetExpirationTime();if time.Until(expiry.Time)>601*time.Second{t.Fatal("access token TTL differs")}}
+ func TestBcryptLegacyBytes(t *testing.T){s:=&Server{hashSlots:make(chan struct{},1)};password:=strings.Repeat("a",71)+"中";hash,err:=s.passwordHash(context.Background(),password,4);if err!=nil{t.Fatal(err)};valid,err:=s.checkPassword(context.Background(),password+"ignored",hash);if err!=nil||!valid{t.Fatal("bcryptjs byte truncation compatibility failed")}}
+diff --git a/internal/backend/native_exports.go b/internal/backend/native_exports.go
+index 6a4636d..1ed8225 100644
+--- a/internal/backend/native_exports.go
++++ b/internal/backend/native_exports.go
+@@ -79,7 +79,13 @@ func (s *Server) executeNativeExport(ctx context.Context, lease nativeTaskLease)
+ 	if err != nil {
+ 		return err
+ 	}
+-	payload := Object{"schemaVersion": 1, "user": userDTO(user), "families": pages, "generatedAt": iso(time.Now())}
++	preferences, err := many(ctx, tx, `SELECT jsonb_build_object(
++		'feature',feature,'source',source,'profileId',profile_id,'modelId',model_id
++	) FROM llm_preferences WHERE user_id=$1 ORDER BY feature ASC`, input.UserID)
++	if err != nil {
++		return err
++	}
++	payload := Object{"schemaVersion": 1, "user": userDTO(user), "llmPreferences": preferences, "families": pages, "generatedAt": iso(time.Now())}
+ 	normalized, err := toJSONValue(payload)
+ 	if err != nil {
+ 		return err
+diff --git a/internal/backend/native_media.go b/internal/backend/native_media.go
+index af2ebb4..3eb351f 100644
+--- a/internal/backend/native_media.go
++++ b/internal/backend/native_media.go
+@@ -85,7 +85,7 @@ func closeTaskFile(file *os.File) {
+ 	}
+ }
+ 
+-func (s *Server) transcribeNativeAudio(ctx context.Context, c nativeProviderConfig, input nativeTaskInput) (string, error) {
++func (s *Server) transcribeNativeAudio(ctx context.Context, c nativeProviderConfig, input nativeTaskInput, onModel func(string)) (string, error) {
+ 	if len(input.AttachmentIDs) != 1 {
+ 		return "", invalid("Voice transcription requires one audio attachment")
+ 	}
+@@ -126,7 +126,7 @@ func (s *Server) transcribeNativeAudio(ctx context.Context, c nativeProviderConf
+ 	if _, err = io.Copy(part, io.LimitReader(file, 25*1024*1024+1)); err != nil {
+ 		return "", err
+ 	}
+-	if err = writer.WriteField("model", c.ASRModel); err != nil {
++	if err = writer.WriteField("model", text(nativeASRModelInfo(c, "")["model"])); err != nil {
+ 		return "", err
+ 	}
+ 	if err = writer.WriteField("response_format", "json"); err != nil {
+@@ -165,6 +165,9 @@ func (s *Server) transcribeNativeAudio(ctx context.Context, c nativeProviderConf
+ 	if !ok || strings.TrimSpace(transcript) == "" || len(transcript) > 256*1024 {
+ 		return "", providerFailure("ASR_PROVIDER_INVALID_RESPONSE", "Transcription is missing or too large", false)
+ 	}
++	if onModel != nil {
++		onModel(text(response["model"]))
++	}
+ 	return transcript, nil
+ }
+ 
+@@ -231,7 +234,11 @@ func (s *Server) callNativeVisualAI(ctx context.Context, c nativeProviderConfig,
+ 		return nativeAIResult{}, providerFailure("AI_PROVIDER_HTTP_ERROR", fmt.Sprintf("Visual provider returned HTTP %d", response.StatusCode), response.StatusCode == 429 || response.StatusCode >= 500)
+ 	}
+ 	if strings.Contains(response.Header.Get("Content-Type"), "text/event-stream") {
+-		return readNativeAIStream(response.Body, delta)
++		result, err := readNativeAIStream(response.Body, delta)
++		if result.Model == "" {
++			result.Model = c.Model
++		}
++		return result, err
+ 	}
+ 	data, err := io.ReadAll(io.LimitReader(response.Body, maxProviderResponse+1))
+ 	if err != nil {
+@@ -249,6 +256,10 @@ func (s *Server) callNativeVisualAI(ctx context.Context, c nativeProviderConfig,
+ 		return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "Visual provider returned no choices", false)
+ 	}
+ 	result, err := parseNativeAssistant(text(obj(obj(choices[0])["message"])["content"]))
++	result.Model = text(decoded["model"])
++	if result.Model == "" {
++		result.Model = c.Model
++	}
+ 	if err == nil && delta != nil {
+ 		err = delta(result.Text)
+ 	}
+diff --git a/internal/backend/native_processors.go b/internal/backend/native_processors.go
+index dd28b44..47c16c6 100644
+--- a/internal/backend/native_processors.go
++++ b/internal/backend/native_processors.go
+@@ -30,6 +30,7 @@ func (s *Server) executeNativeTask(ctx context.Context, lease nativeTaskLease) e
+ 	}
+ 	input := lease.Input
+ 	message, transcript := input.Message, ""
++	asrResponseModel := ""
+ 	delta := func(chunk string) error { return s.nativeTaskDelta(ctx, lease, chunk) }
+ 	var answer nativeAIResult
+ 	switch lease.Kind {
+@@ -40,7 +41,7 @@ func (s *Server) executeNativeTask(ctx context.Context, lease nativeTaskLease) e
+ 			answer, err = s.callNativeVisualAI(ctx, config, input, message, delta)
+ 		}
+ 	case "voice_transcription":
+-		transcript, err = s.transcribeNativeAudio(ctx, config, input)
++		transcript, err = s.transcribeNativeAudio(ctx, config, input, func(model string) { asrResponseModel = model })
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -117,7 +118,11 @@ func (s *Server) executeNativeTask(ctx context.Context, lease nativeTaskLease) e
+ 	}
+ 
+ 	status := "succeeded"
+-	result := Object{"text": answer.Text, "usage": answer.Usage}
++	modelInfo := nativeModelInfo(config, answer)
++	result := Object{"text": answer.Text, "usage": answer.Usage, "llm": modelInfo}
++	if lease.Kind == "voice_transcription" {
++		result["asr"] = nativeASRModelInfo(config, asrResponseModel)
++	}
+ 	var proposal any
+ 	if len(answer.Actions) > 0 {
+ 		actions, err := toJSONValue(answer.Actions)
+@@ -132,13 +137,13 @@ func (s *Server) executeNativeTask(ctx context.Context, lease nativeTaskLease) e
+ 		result["proposedPlan"] = proposal
+ 		status = "awaiting_confirmation"
+ 	}
+-	var tools any
+-	if len(answer.Actions) > 0 {
+-		encoded, e := jsonText(answer.Actions)
+-		if e != nil {
+-			return e
+-		}
+-		tools = encoded
++	traces := []any{Object{"type": "llm_model", "llm": modelInfo}}
++	for _, action := range answer.Actions {
++		traces = append(traces, action)
++	}
++	tools, err := jsonText(traces)
++	if err != nil {
++		return err
+ 	}
+ 	if _, err = tx.Exec(ctx, `INSERT INTO ai_messages(id,session_id,role,content,tools_json,created_at)
+ 		VALUES($1,$2,'assistant',$3,$4,NOW())`, newID(), input.SessionID, answer.Text, tools); err != nil {
+@@ -196,7 +201,10 @@ func (s *Server) executeNativeTask(ctx context.Context, lease nativeTaskLease) e
+ 		return err
+ 	}
+ 	event := "run_succeeded"
+-	payload := Object{"attempt": lease.Attempt, "resultSummary": answer.Text}
++	payload := Object{"attempt": lease.Attempt, "resultSummary": answer.Text, "llm": modelInfo}
++	if lease.Kind == "voice_transcription" {
++		payload["asr"] = result["asr"]
++	}
+ 	if status == "awaiting_confirmation" {
+ 		event = "awaiting_confirmation"
+ 		payload["proposedPlan"] = proposal
+diff --git a/internal/backend/passport_ws.go b/internal/backend/passport_ws.go
+index 061c45a..677f76a 100644
+--- a/internal/backend/passport_ws.go
++++ b/internal/backend/passport_ws.go
+@@ -282,17 +282,22 @@ func (s *Server) processVoiceTurn(
+ 	}
+ 
+ 	// 1. Transcribe Audio
+-	transcript, err := s.transcribePassportWav(ctx, config, wavBytes)
++	var asrResponseModel string
++	transcript, err := s.transcribePassportWav(ctx, config, wavBytes, func(model string) { asrResponseModel = model })
+ 	if err != nil {
+ 		_ = sendJSON(Object{"v": 1, "type": "error", "code": "ASR_FAILED", "message": "Voice recognition failed"})
+ 		return
+ 	}
++	asrModelInfo := nativeASRModelInfo(config, asrResponseModel)
+ 
+ 	_ = sendJSON(Object{
+-		"v":      1,
+-		"type":   "asr.final",
+-		"turnId": turnID,
+-		"text":   transcript,
++		"v":          1,
++		"type":       "asr.final",
++		"turnId":     turnID,
++		"text":       transcript,
++		"model":      asrModelInfo["model"],
++		"modelBasis": asrModelInfo["modelBasis"],
++		"asr":        asrModelInfo,
+ 	})
+ 
+ 	// 2. Append User Message
+@@ -319,10 +324,12 @@ func (s *Server) processVoiceTurn(
+ 			"type":   "assistant.final",
+ 			"turnId": turnID,
+ 			"text":   agentResult.Text,
++			"llm":    nativeModelInfo(config, agentResult),
+ 		})
+ 		if sessionID != "" {
+-			_, _ = s.DB.Exec(ctx, `INSERT INTO ai_messages(id, session_id, role, content, created_at) VALUES($1, $2, 'assistant', $3, NOW())`,
+-				newID(), sessionID, agentResult.Text)
++			modelJSON, _ := jsonText([]Object{{"type": "llm_model", "llm": nativeModelInfo(config, agentResult)}})
++			_, _ = s.DB.Exec(ctx, `INSERT INTO ai_messages(id, session_id, role, content, tools_json, created_at) VALUES($1, $2, 'assistant', $3, $4, NOW())`,
++				newID(), sessionID, agentResult.Text, modelJSON)
+ 		}
+ 	}
+ 
+@@ -442,8 +449,8 @@ func (s *Server) callPassportAgent(ctx context.Context, c nativeProviderConfig,
+ 	}
+ 
+ 	// OpenAI-compatible call with structured tool/system prompt
+-	systemPrompt := fmt.Sprintf("You are GrowDesk's private AI assistant for baby '%s'. Return JSON with 'text' and 'actions'. " +
+-		"Supported entities: feeding, sleep, diaper, food, supplement, growth. Operation must be 'create'. " +
++	systemPrompt := fmt.Sprintf("You are GrowDesk's private AI assistant for baby '%s'. Return JSON with 'text' and 'actions'. "+
++		"Supported entities: feeding, sleep, diaper, food, supplement, growth. Operation must be 'create'. "+
+ 		"Actions are proposals only. Never claim database write has finished.", babyName)
+ 
+ 	var messages []Object
+@@ -499,10 +506,15 @@ func (s *Server) callPassportAgent(ctx context.Context, c nativeProviderConfig,
+ 		return nativeAIResult{}, errors.New("no completion choices")
+ 	}
+ 	content := text(obj(obj(choices[0])["message"])["content"])
+-	return parseNativeAssistant(content)
++	result, err := parseNativeAssistant(content)
++	result.Model = text(objResp["model"])
++	if result.Model == "" {
++		result.Model = c.Model
++	}
++	return result, err
+ }
+ 
+-func (s *Server) transcribePassportWav(ctx context.Context, c nativeProviderConfig, wavBytes []byte) (string, error) {
++func (s *Server) transcribePassportWav(ctx context.Context, c nativeProviderConfig, wavBytes []byte, onModel func(string)) (string, error) {
+ 	if c.Mode == "fixture" {
+ 		fixtureText := os.Getenv("GROWDESK_ASR_FIXTURE_TEXT")
+ 		if fixtureText == "" {
+@@ -523,7 +535,7 @@ func (s *Server) transcribePassportWav(ctx context.Context, c nativeProviderConf
+ 	if _, err := part.Write(wavBytes); err != nil {
+ 		return "", err
+ 	}
+-	_ = writer.WriteField("model", c.ASRModel)
++	_ = writer.WriteField("model", text(nativeASRModelInfo(c, "")["model"]))
+ 	_ = writer.WriteField("response_format", "json")
+ 	_ = writer.Close()
+ 
+@@ -555,6 +567,9 @@ func (s *Server) transcribePassportWav(ctx context.Context, c nativeProviderConf
+ 	if transcript == "" {
+ 		return "", errors.New("empty transcription")
+ 	}
++	if onModel != nil {
++		onModel(text(result["model"]))
++	}
+ 	return transcript, nil
+ }
+ 
+@@ -566,10 +581,14 @@ func (s *Server) streamTTS(
+ 	sendBinary func([]byte) error,
+ ) {
+ 	sampleRate := 24000
++	ttsModelInfo := nativeTTSModelInfo(c)
+ 	_ = sendJSON(Object{
+-		"v":      1,
+-		"type":   "tts.start",
+-		"turnId": turnID,
++		"v":          1,
++		"type":       "tts.start",
++		"turnId":     turnID,
++		"model":      ttsModelInfo["model"],
++		"provider":   ttsModelInfo["provider"],
++		"modelBasis": ttsModelInfo["modelBasis"],
+ 		"audioFormat": Object{
+ 			"codec":      "pcm_s16le",
+ 			"sampleRate": sampleRate,
+@@ -585,7 +604,7 @@ func (s *Server) streamTTS(
+ 	} else {
+ 		endpoint := strings.TrimSuffix(c.Endpoint, "/chat/completions") + "/audio/speech"
+ 		payload := Object{
+-			"model":           "tts-1",
++			"model":           ttsModelInfo["model"],
+ 			"input":           textToSpeak,
+ 			"voice":           "alloy",
+ 			"response_format": "pcm", // 24kHz 16-bit mono little-endian
+diff --git a/internal/backend/register.go b/internal/backend/register.go
+index 2f8e2c4..4fb21f9 100644
+--- a/internal/backend/register.go
++++ b/internal/backend/register.go
+@@ -25,6 +25,7 @@ func (s *Server) RegisterBusinessHandlers() {
+ 	s.registerRecordSnapshots()
+ 	s.registerAIRunReads()
+ 	s.registerAIRunCommands()
++	s.registerLlmPreferences()
+ 	s.registerFamilySnapshots()
+ 	s.registerSyncCommands()
+ 	s.registerAttachments()
+diff --git a/internal/backend/web_ai_sessions.go b/internal/backend/web_ai_sessions.go
+index b6c4a30..859af60 100644
+--- a/internal/backend/web_ai_sessions.go
++++ b/internal/backend/web_ai_sessions.go
+@@ -268,7 +268,9 @@ func webAIReplay(row Object, sessionID string, body Object) (Result, error) {
+ 		text(row["content"]) != text(body["content"]) || row["image"] != body["image"] || row["tools_json"] != body["toolsJson"] {
+ 		return Result{}, apiError(409, "MESSAGE_ID_REUSED", "Message ID already has different content")
+ 	}
+-	return created(webAIMessageDTO(row))
++	message := webAIMessageDTO(row)
++	if claim, _ := body["claim"].(bool); claim { message["created"] = false }
++	return created(message)
+ }
+ 
+ func (s *Server) appendWebAIMessage(ctx context.Context, r *Request) (Result, error) {
+@@ -325,6 +327,8 @@ func (s *Server) appendWebAIMessage(ctx context.Context, r *Request) (Result, er
+ 		if _, err = tx.Exec(ctx, `UPDATE ai_sessions SET updated_at=clock_timestamp() WHERE id=$1`, sessionID); err != nil {
+ 			return Result{}, err
+ 		}
+-		return Result{Status: http.StatusCreated, Body: envelope(webAIMessageDTO(row))}, nil
++		message := webAIMessageDTO(row)
++		if claim, _ := r.Body["claim"].(bool); claim { message["created"] = true }
++		return Result{Status: http.StatusCreated, Body: envelope(message)}, nil
+ 	})
+ }
+diff --git a/packages/contracts/src/ai.ts b/packages/contracts/src/ai.ts
+index cc889c2..8ed974f 100644
+--- a/packages/contracts/src/ai.ts
++++ b/packages/contracts/src/ai.ts
+@@ -60,6 +60,17 @@ export const AiMessageRoleSchema = Type.Union([
+ 
+ export type AiMessageRole = Static<typeof AiMessageRoleSchema>;
+ 
++export const AiModelInfoSchema = Type.Object({
++  source: Type.String({ minLength: 1, maxLength: 40 }),
++  provider: Type.String({ minLength: 1, maxLength: 200 }),
++  model: Type.String({ minLength: 1, maxLength: 200 }),
++  modelBasis: Type.Optional(Type.Union([
++    Type.Literal("provider_response"), Type.Literal("requested"), Type.Literal("fixture"), Type.Literal("unknown"),
++  ])),
++}, { $id: "AiModelInfo", additionalProperties: false });
++
++export type AiModelInfo = Static<typeof AiModelInfoSchema>;
++
+ export const AiMessageSchema = Type.Object(
+   {
+     id: UuidString,
+@@ -68,6 +79,7 @@ export const AiMessageSchema = Type.Object(
+     content: Type.String(),
+     attachmentIds: Type.Array(Type.String()),
+     createdAt: DateTimeString,
++    llm: Type.Optional(Nullable(Type.Ref(AiModelInfoSchema))),
+   },
+   { $id: "AiMessage", additionalProperties: false }
+ );
+@@ -168,6 +180,8 @@ export const AiRunSchema = Type.Object(
+     attempt: Type.Integer({ minimum: 1 }),
+     lastEventSeq: BigIntString,
+     resultSummary: Nullable(Type.String()),
++    llm: Type.Optional(Nullable(Type.Ref(AiModelInfoSchema))),
++    asr: Type.Optional(Nullable(Type.Ref(AiModelInfoSchema))),
+     proposedPlan: Nullable(
+       Type.Object(
+         {
+diff --git a/packages/contracts/src/all-routes.ts b/packages/contracts/src/all-routes.ts
+index b7fe992..a42213a 100644
+--- a/packages/contracts/src/all-routes.ts
++++ b/packages/contracts/src/all-routes.ts
+@@ -1,10 +1,12 @@
+ import { ROUTE_DEFINITIONS as coreRoutes } from "./routes.js";
+ import { WEB_AI_ROUTE_DEFINITIONS } from "./web-ai.js";
++import { LLM_PREFERENCE_ROUTE_DEFINITIONS } from "./llm-preferences.js";
+ import { LEGACY_ATTACHMENT_ROUTE_DEFINITIONS } from "./legacy-attachments.js";
+ import { PASSPORT_ROUTE_DEFINITIONS } from "./passport.js";
+ export const ROUTE_DEFINITIONS = [
+   ...coreRoutes,
+   ...WEB_AI_ROUTE_DEFINITIONS,
++  ...LLM_PREFERENCE_ROUTE_DEFINITIONS,
+   ...LEGACY_ATTACHMENT_ROUTE_DEFINITIONS,
+   ...PASSPORT_ROUTE_DEFINITIONS,
+ ];
+diff --git a/packages/contracts/src/index.ts b/packages/contracts/src/index.ts
+index 67a7103..5899b7d 100644
+--- a/packages/contracts/src/index.ts
++++ b/packages/contracts/src/index.ts
+@@ -18,5 +18,6 @@ export * from "./mcp.js";
+ export type { HttpMethod, RouteDefinition } from "./routes.js";
+ export { ROUTE_DEFINITIONS } from "./all-routes.js";
+ export * from "./web-ai.js";
++export * from "./llm-preferences.js";
+ export * from "./legacy-attachments.js";
+ export * from "./passport.js";
+diff --git a/packages/contracts/src/web-ai.ts b/packages/contracts/src/web-ai.ts
+index 19d1c57..2635046 100644
+--- a/packages/contracts/src/web-ai.ts
++++ b/packages/contracts/src/web-ai.ts
+@@ -6,6 +6,7 @@ const Role = Type.Union([Type.Literal("user"), Type.Literal("assistant"), Type.L
+ export const WebAiMessageSchema = Type.Object({
+   id: UuidString, sessionId: UuidString, role: Role, content: Type.String(),
+   image: Nullable(Type.String()), toolsJson: Nullable(Type.String()), createdAt: DateTimeString,
++  created: Type.Optional(Type.Boolean()),
+ }, { additionalProperties: false });
+ export type WebAiMessage = Static<typeof WebAiMessageSchema>;
+ export const WebAiSessionSchema = Type.Object({
+@@ -24,6 +25,7 @@ export const WebAiMessageBody = Type.Object({
+   id: UuidString, role: Role, content: Type.String({ maxLength: 200_000 }),
+   image: Type.Optional(Nullable(Type.String({ maxLength: 8_000_000 }))),
+   toolsJson: Type.Optional(Nullable(Type.String({ maxLength: 200_000 }))),
++  claim: Type.Optional(Type.Boolean()),
+ }, { additionalProperties: false });
+ export type WebAiMessageInput = Static<typeof WebAiMessageBody>;
+ export const WebAiListQuery = Type.Object({
+diff --git a/prisma/schema.prisma b/prisma/schema.prisma
+index 32b1fcd..9033ae3 100644
+--- a/prisma/schema.prisma
++++ b/prisma/schema.prisma
+@@ -43,6 +43,7 @@ model User {
+   aiArchiveEntries        AiArchiveEntry[]
+   agentVoiceLogs          AgentVoiceLog[]
+   recordSnapshots         RecordSnapshot[]
++  llmPreferences          LlmPreference[]
+ 
+   @@index([deletedAt, id], name: "ix_users_deleted_id")
+   @@map("users")
+@@ -1167,6 +1168,21 @@ model AiRunEvent {
+   @@schema("public")
+ }
+ 
++model LlmPreference {
++  userId    String   @map("user_id")
++  feature   String   @db.VarChar(32)
++  source    String   @db.VarChar(16)
++  profileId String   @map("profile_id") @db.VarChar(100)
++  modelId   String   @map("model_id") @db.VarChar(200)
++  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
++  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
++  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
++
++  @@id([userId, feature], map: "llm_preferences_pkey")
++  @@map("llm_preferences")
++  @@schema("public")
++}
++
+ // Immutable legacy AI audit content.  The source payload and hashes are
+ // retained for reconciliation, while owner scope and private attachment
+ // references are explicit.  Rows without a proven owner or private object
+diff --git a/scripts/contract-generator.mjs b/scripts/contract-generator.mjs
+index 4d12a89..9acc36f 100644
+--- a/scripts/contract-generator.mjs
++++ b/scripts/contract-generator.mjs
+@@ -130,6 +130,7 @@ export async function buildContractApp() {
+     contracts.AcknowledgeVoiceLogRequestSchema,
+     contracts.RecordSnapshotSchema,
+     contracts.AiSessionSchema,
++    contracts.AiModelInfoSchema,
+     contracts.AiMessageSchema,
+     contracts.AiRunSchema,
+     contracts.SyncCommandSchema,
+diff --git a/scripts/go-domain-integration.py b/scripts/go-domain-integration.py
+index 2f2a4c5..3c8f81e 100644
+--- a/scripts/go-domain-integration.py
++++ b/scripts/go-domain-integration.py
+@@ -11,6 +11,8 @@ import argparse
+ import base64
+ from concurrent.futures import ThreadPoolExecutor
+ from datetime import datetime
++import hashlib
++import hmac
+ import importlib.util
+ import json
+ from pathlib import Path
+@@ -20,6 +22,7 @@ import socket
+ import subprocess
+ import tempfile
+ import time
++import uuid
+ 
+ ROOT = Path(__file__).resolve().parents[1]
+ SPEC = importlib.util.spec_from_file_location('owned_go_tests', ROOT / 'scripts/go-integration.py')
+@@ -115,6 +118,103 @@ class Scenario:
+             'diaper',(SELECT COUNT(*) FROM diaper_records WHERE family_id='{family}'));""")
+         return json.loads(result)
+ 
++    def mcp_token(self, user):
++        def encode(value):
++            return base64.urlsafe_b64encode(json.dumps(value, separators=(',', ':')).encode()).rstrip(b'=').decode()
++        header = encode({'alg': 'HS256', 'typ': 'JWT'})
++        now = int(time.time())
++        payload = encode({
++            'sub': user['user']['id'], 'sid': user['sessionId'], 'scope': 'ai:read',
++            'iss': 'growdesk-api', 'aud': 'http://127.0.0.1/mcp',
++            'iat': now, 'exp': now + 600, 'jti': 'test_mcp_preference_rejection',
++        })
++        unsigned = header + '.' + payload
++        signature = hmac.new(self.owned.jwt.encode(), unsigned.encode(), hashlib.sha256).digest()
++        return unsigned + '.' + base64.urlsafe_b64encode(signature).rstrip(b'=').decode()
++
++    def llm_preferences(self, users, interop_base=None):
++        owner, outsider = users['owner'], users['outsider']
++        owner_token, outsider_token = owner['accessToken'], outsider['accessToken']
++        path = '/api/v1/web/ai/preferences'
++        # Route auth accepts app sessions only; MCP-audience and anonymous
++        # requests must never reach a user-owned preference row.
++        expect(self.base, 'GET', path, 401)
++        expect(self.base, 'PUT', path, 401, {
++            'feature': 'chat', 'source': 'api', 'profileId': 'test_profile', 'modelId': 'test_model'})
++        mcp = self.mcp_token(owner)
++        expect(self.base, 'GET', path, 401, token=mcp)
++        expect(self.base, 'PUT', path, 401, {
++            'feature': 'chat', 'source': 'api', 'profileId': 'test_profile', 'modelId': 'test_model'}, token=mcp)
++
++        empty = self.call('GET', path, 200, token=owner_token, observe='owner LLM preferences begin empty')
++        assert empty['data'] == {'preferences': []}
++        chat = {'feature': 'chat', 'source': 'api', 'profileId': 'test_profile_owner', 'modelId': 'test_model_owner'}
++        self.call('PUT', path, 200, chat, owner_token, observe='owner saves chat preference')
++        updated = {'feature': 'chat', 'source': 'chatgpt', 'profileId': 'test_profile_updated', 'modelId': 'test_model_updated'}
++        self.call('PUT', path, 200, updated, owner_token, observe='owner updates only chat preference')
++
++        concurrent = [
++            {'feature': 'tips', 'source': 'api', 'profileId': 'test_profile_tips', 'modelId': 'test_model_tips'},
++            {'feature': 'voice', 'source': 'chatgpt', 'profileId': 'test_profile_voice', 'modelId': 'test_model_voice'},
++        ]
++        def put_one(value):
++            result = expect(self.base, 'PUT', path, 200, value, owner_token)
++            assert result['data'] == value
++            return result
++        with ThreadPoolExecutor(max_workers=2) as pool:
++            list(pool.map(put_one, concurrent))
++        expected_owner = sorted([updated, *concurrent], key=lambda item: item['feature'])
++        actual_owner = self.call('GET', path, 200, token=owner_token, observe='concurrent feature selections remain independent')['data']['preferences']
++        assert actual_owner == expected_owner
++
++        outsider_empty = self.call('GET', path, 200, token=outsider_token, observe='another user cannot read owner preferences')
++        assert outsider_empty['data'] == {'preferences': []}
++        outsider_chat = {'feature': 'chat', 'source': 'api', 'profileId': 'test_profile_outsider', 'modelId': 'test_model_outsider'}
++        self.call('PUT', path, 200, outsider_chat, outsider_token, observe='another user saves an independent selection')
++        assert self.call('GET', path, 200, token=owner_token)['data']['preferences'] == expected_owner
++        assert self.call('GET', path, 200, token=outsider_token)['data']['preferences'] == [outsider_chat]
++
++        # Unknown ownership and credential fields are rejected by the frozen body schema.
++        expect(self.base, 'PUT', path, 400, {**chat, 'userId': outsider['user']['id']}, owner_token)
++        expect(self.base, 'PUT', path, 400, {
++            **chat, 'apiKey': 'test_secret', 'baseUrl': 'https://invalid.test',
++            'headers': {'authorization': 'test_secret'}}, owner_token)
++
++        if interop_base:
++            # This runner starts Go and TypeScript against one owned PG. Cross
++            # reads/writes prove the two route implementations share the table.
++            assert expect(interop_base, 'GET', path, 200, token=owner_token)['data']['preferences'] == expected_owner
++            daily = {'feature': 'daily_summary', 'source': 'api', 'profileId': 'test_profile_daily', 'modelId': 'test_model_daily'}
++            assert expect(interop_base, 'PUT', path, 200, daily, owner_token)['data'] == daily
++            expected_owner = sorted([*expected_owner, daily], key=lambda item: item['feature'])
++            assert expect(self.base, 'GET', path, 200, token=owner_token)['data']['preferences'] == expected_owner
++
++    def web_ai_claim_receipts(self, owner_token, interop_base=None):
++        session = expect(self.base, 'POST', '/api/v1/web/ai/sessions', 201, {
++            'title': 'test_claim_session', 'contextType': 'general'}, owner_token)['data']
++        self.calls += 1
++        message_id = str(uuid.uuid4())
++        message = {'id': message_id, 'role': 'user', 'content': 'test_claim_message', 'claim': True}
++        path = f"/api/v1/web/ai/sessions/{session['id']}/messages"
++
++        # In the reference run, race both independently implemented servers
++        # against the same PostgreSQL session row and global message ID.
++        bases = [self.base] * 4 if not interop_base else [self.base, self.base, interop_base, interop_base]
++        with ThreadPoolExecutor(max_workers=4) as pool:
++            results = list(pool.map(lambda base: expect(base, 'POST', path, 201, message, owner_token), bases))
++        self.calls += 4
++        assert sum(result['data'].get('created') is True for result in results) == 1, 'claim race must produce one first writer: ' + json.dumps(results)
++        assert sum(result['data'].get('created') is False for result in results) == 3, 'claim race replays must be marked false: ' + json.dumps(results)
++        assert all(result['data']['id'] == message_id for result in results)
++
++        replay_base = interop_base or self.base
++        replay = expect(replay_base, 'POST', path, 201, message, owner_token)
++        self.calls += 1
++        assert replay['data'].get('created') is False, 'cross-runtime or subsequent replay must not claim the message'
++        row_count = int(self.owned.sql(f"SELECT count(*) FROM ai_messages WHERE id='{message_id}' AND session_id='{session['id']}';"))
++        assert row_count == 1, 'message claim must have exactly one durable SQL row'
++        print('PASS Web AI claim receipt race, cross-runtime replay and single-row persistence', flush=True)
++
+     def run(self, interop_base=None):
+         users = {}
+         for label in ('owner', 'caregiver', 'outsider'):
+@@ -125,6 +225,8 @@ class Scenario:
+             self.alias(value['user']['id'], label)
+         owner, caregiver, outsider = (users[n]['accessToken'] for n in ('owner', 'caregiver', 'outsider'))
+         uid, cid = users['owner']['user']['id'], users['caregiver']['user']['id']
++        self.llm_preferences(users, interop_base)
++        self.web_ai_claim_receipts(owner, interop_base)
+         initial = self.call('GET', '/api/v1/families', 200, token=owner)
+         assert len(initial['data']) == 1, 'registration must create one default family'
+         self.alias(initial['data'][0]['id'], 'default_family')
+diff --git a/scripts/test-integration.py b/scripts/test-integration.py
+index a765dcb..5625997 100644
+--- a/scripts/test-integration.py
++++ b/scripts/test-integration.py
+@@ -177,7 +177,7 @@ def main(web_root=None, web_ui=False, legacy_web_root=None, legacy_care=False, s
+                 command(['python3', 'scripts/legacy-import/test_record_snapshot_materializer_integration.py'], env=env)
+                 command(['node', '--import', 'tsx', '--test',
+                          'tests/integration/legacy-attachment-reference-backfill.test.ts'], env=env)
+-            command(['node', '--import', 'tsx', '--test', 'tests/integration/foundation-migration.test.ts', 'tests/integration/unit-of-work.test.ts', 'tests/integration/auth.test.ts', 'tests/integration/auth-refresh.test.ts', 'tests/integration/family-baby.test.ts', 'tests/integration/auth-recovery.test.ts', 'tests/integration/feeding.test.ts', 'tests/integration/diaper.test.ts', 'tests/integration/sleep.test.ts', 'tests/integration/food.test.ts', 'tests/integration/supplement.test.ts', 'tests/integration/growth.test.ts', 'tests/integration/timeline.test.ts', 'tests/integration/bff-session.test.ts', 'tests/integration/attachments.test.ts', 'tests/integration/growth-attachments.test.ts', 'tests/integration/replay-permission-and-legacy.test.ts', 'tests/integration/medical-vaccines.test.ts', 'tests/integration/tasks.test.ts', 'tests/integration/ai-runs.test.ts', 'tests/integration/sync.test.ts', 'tests/integration/notifications.test.ts', 'tests/integration/voice-logs.test.ts', 'tests/integration/record-snapshots.test.ts'], env=env)
++            command(['node', '--import', 'tsx', '--test', 'tests/integration/foundation-migration.test.ts', 'tests/integration/unit-of-work.test.ts', 'tests/integration/auth.test.ts', 'tests/integration/auth-refresh.test.ts', 'tests/integration/family-baby.test.ts', 'tests/integration/auth-recovery.test.ts', 'tests/integration/feeding.test.ts', 'tests/integration/diaper.test.ts', 'tests/integration/sleep.test.ts', 'tests/integration/food.test.ts', 'tests/integration/supplement.test.ts', 'tests/integration/growth.test.ts', 'tests/integration/timeline.test.ts', 'tests/integration/bff-session.test.ts', 'tests/integration/attachments.test.ts', 'tests/integration/growth-attachments.test.ts', 'tests/integration/replay-permission-and-legacy.test.ts', 'tests/integration/medical-vaccines.test.ts', 'tests/integration/tasks.test.ts', 'tests/integration/ai-runs.test.ts', 'tests/integration/llm-preferences.test.ts', 'tests/integration/sync.test.ts', 'tests/integration/notifications.test.ts', 'tests/integration/voice-logs.test.ts', 'tests/integration/record-snapshots.test.ts'], env=env)
+             command(['node', '--import', 'tsx', '--test', 'tests/integration/web-feeding-regression.test.ts', 'tests/integration/care-isolation-regression.test.ts'], env=env)
+             # Run the durable Web conversation regression after schema setup,
+             # in the same exclusively owned database. Failures remain fatal.
+diff --git a/tests/integration/web-ai-session-regression.test.ts b/tests/integration/web-ai-session-regression.test.ts
+index 93d065e..5504974 100644
+--- a/tests/integration/web-ai-session-regression.test.ts
++++ b/tests/integration/web-ai-session-regression.test.ts
+@@ -126,6 +126,26 @@ test("durable Web AI: Fastify injection with owned PostgreSQL", async t => {
+     const count = await database.pool.query<{ count: string }>("SELECT count(*) AS count FROM ai_messages WHERE id=$1 AND session_id=$2", [payload.id, sessionId]);
+     assert.equal(count.rows[0]!.count, "1");
+   });
++  await t.test("concurrent message claims create one durable receipt across app instances", async () => {
++    const payload = { id: randomUUID(), role: "user", content: "test_claimed_message", claim: true };
++    const url = `${endpoint}/${sessionId}/messages`;
++    const responses = await Promise.all(Array.from({ length: 4 }, () => app.inject({ method: "POST", url, headers: a.headers, payload })));
++    for (const response of responses) assert.equal(response.statusCode, 201, response.payload);
++    const receipts = responses.map(response => response.json<{ data: WebAiMessage }>().data);
++    assert.equal(receipts.filter(receipt => receipt.created === true).length, 1);
++    assert.equal(receipts.filter(receipt => receipt.created === false).length, 3);
++    assert.ok(receipts.every(receipt => receipt.id === payload.id && receipt.content === payload.content));
++
++    const secondApp = buildApiApp({ databaseContext: database, jwtSecret });
++    try {
++      const replay = await secondApp.inject({ method: "POST", url, headers: a.headers, payload });
++      assert.equal(replay.statusCode, 201, replay.payload);
++      assert.equal(replay.json<{ data: WebAiMessage }>().data.created, false);
++    } finally { await secondApp.close(); }
++
++    const count = await database.pool.query<{ count: string }>("SELECT count(*) AS count FROM ai_messages WHERE id=$1 AND session_id=$2", [payload.id, sessionId]);
++    assert.equal(count.rows[0]!.count, "1");
++  });
+   await t.test("protected AI images require a ready attachment in the exact conversation scope", async () => {
+     const ownAttachmentId = randomUUID();
+     const foreignAttachmentId = randomUUID();
+diff --git a/apps/api/src/routes/llm-preferences-routes.ts b/apps/api/src/routes/llm-preferences-routes.ts
+new file mode 100644
+index 0000000..8aa64dd
+--- /dev/null
++++ b/apps/api/src/routes/llm-preferences-routes.ts
+@@ -0,0 +1,45 @@
++import type { FastifyPluginAsync } from "fastify";
++import type pg from "pg";
++import {
++  LLM_PREFERENCE_ROUTE_DEFINITIONS,
++  type LlmPreferenceSelection,
++} from "@growdesk/contracts";
++import { BadRequestError } from "@growdesk/database";
++import { LlmPreferencesService } from "../services/llm-preferences-service.js";
++
++const preferenceFields = new Set(["feature", "source", "profileId", "modelId"]);
++
++function schema(operationId: string) {
++  const route = LLM_PREFERENCE_ROUTE_DEFINITIONS.find(item => item.operationId === operationId)!;
++  return {
++    operationId,
++    body: route.body,
++    params: route.params,
++    querystring: route.querystring,
++    response: route.responses,
++  };
++}
++
++export const llmPreferencesRoutes: FastifyPluginAsync<{ pool: pg.Pool }> = async (app, { pool }) => {
++  const service = new LlmPreferencesService(pool);
++
++  app.get("/api/v1/web/ai/preferences", {
++    preHandler: [app.authenticate],
++    schema: schema("getWebAiPreferences"),
++  }, async request => service.list(request.principal!.userId));
++
++  app.put<{ Body: LlmPreferenceSelection }>("/api/v1/web/ai/preferences", {
++    preHandler: [app.authenticate],
++    // Fastify's shared AJV compiler removes additional properties by default.
++    // Reject them before schema validation so this endpoint never accepts
++    // caller-supplied ownership or provider credential/endpoint fields.
++    preValidation: async request => {
++      const body = request.body;
++      if (!body || typeof body !== "object" || Array.isArray(body)) return;
++      if (Object.keys(body).some(field => !preferenceFields.has(field))) {
++        throw new BadRequestError("Only AI preference selection fields are accepted", "INVALID_LLM_PREFERENCE");
++      }
++    },
++    schema: schema("upsertWebAiPreference"),
++  }, async request => service.upsert(request.principal!.userId, request.body));
++};
+diff --git a/apps/api/src/services/ai-model-info.ts b/apps/api/src/services/ai-model-info.ts
+new file mode 100644
+index 0000000..fb61225
+--- /dev/null
++++ b/apps/api/src/services/ai-model-info.ts
+@@ -0,0 +1,45 @@
++import type { AiModelInfo } from "@growdesk/contracts";
++
++function asRecord(value: unknown): Record<string, unknown> {
++  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
++  return value as Record<string, unknown>;
++}
++
++const modelUrlPrefix = /^(?:(?:[a-z][a-z0-9+.-]*:\/\/)|(?:https?|ftps?|wss?|file|data|javascript|mailto|blob|tel|ssh):|\/\/|www\.)/i;
++const modelUrlHostPath = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+(?::[0-9]+)?\//i;
++function safeModelLabel(value: unknown): string | null {
++  if (typeof value !== "string") return null;
++  const label = value.trim();
++  if (!label || Array.from(label).length > 200 || /[\u0000-\u001f\u007f-\u009f]/u.test(label) ||
++      modelUrlPrefix.test(label) || modelUrlHostPath.test(label)) return null;
++  try {
++    const url = new URL(label);
++    if (url.protocol && url.host) return null;
++  } catch { /* opaque model IDs need not be URLs */ }
++  return label;
++}
++
++export function publicModelInfo(value: unknown): AiModelInfo | null {
++  const candidate = asRecord(value);
++  const source = safeModelLabel(candidate.source);
++  const provider = safeModelLabel(candidate.provider);
++  const model = safeModelLabel(candidate.model);
++  if (!source || Array.from(source).length > 40 || !provider || !model) return null;
++  const basis = candidate.modelBasis;
++  const modelBasis = basis === "provider_response" || basis === "requested" || basis === "fixture" || basis === "unknown"
++    ? basis : undefined;
++  return { source, provider, model, ...(modelBasis ? { modelBasis } : {}) };
++}
++
++export function messageModelInfoFromToolsJson(toolsJson: string | null): AiModelInfo | null {
++  if (!toolsJson || toolsJson.length > 200_000) return null;
++  try {
++    const traces: unknown = JSON.parse(toolsJson);
++    if (!Array.isArray(traces)) return null;
++    for (const trace of traces) {
++      const entry = asRecord(trace);
++      if (entry.type === "llm_model") return publicModelInfo(entry.llm);
++    }
++  } catch { return null; }
++  return null;
++}
+diff --git a/apps/api/src/services/llm-preferences-service.ts b/apps/api/src/services/llm-preferences-service.ts
+new file mode 100644
+index 0000000..7468866
+--- /dev/null
++++ b/apps/api/src/services/llm-preferences-service.ts
+@@ -0,0 +1,54 @@
++import type pg from "pg";
++import type { LlmPreferenceSelection } from "@growdesk/contracts";
++
++type Database = Pick<pg.Pool, "query">;
++
++interface LlmPreferenceRow {
++  feature: LlmPreferenceSelection["feature"];
++  source: LlmPreferenceSelection["source"];
++  profile_id: string;
++  model_id: string;
++}
++
++function selection(row: LlmPreferenceRow): LlmPreferenceSelection {
++  return {
++    feature: row.feature,
++    source: row.source,
++    profileId: row.profile_id,
++    modelId: row.model_id,
++  };
++}
++
++/** Stores only per-user catalogue selections; credentials and provider URLs stay server-side. */
++export class LlmPreferencesService {
++  constructor(private readonly pool: Database) {}
++
++  async list(userId: string): Promise<{ data: { preferences: LlmPreferenceSelection[] } }> {
++    const result = await this.pool.query<LlmPreferenceRow>(
++      `SELECT feature, source, profile_id, model_id
++       FROM llm_preferences
++       WHERE user_id = $1
++       ORDER BY feature ASC`,
++      [userId],
++    );
++    return { data: { preferences: result.rows.map(selection) } };
++  }
++
++  async upsert(
++    userId: string,
++    value: LlmPreferenceSelection,
++  ): Promise<{ data: LlmPreferenceSelection }> {
++    const result = await this.pool.query<LlmPreferenceRow>(
++      `INSERT INTO llm_preferences (user_id, feature, source, profile_id, model_id)
++       VALUES ($1, $2, $3, $4, $5)
++       ON CONFLICT (user_id, feature) DO UPDATE SET
++         source = EXCLUDED.source,
++         profile_id = EXCLUDED.profile_id,
++         model_id = EXCLUDED.model_id,
++         updated_at = CURRENT_TIMESTAMP
++       RETURNING feature, source, profile_id, model_id`,
++      [userId, value.feature, value.source, value.profileId, value.modelId],
++    );
++    return { data: selection(result.rows[0]!) };
++  }
++}
+diff --git a/apps/api/tests/ai-model-info.test.ts b/apps/api/tests/ai-model-info.test.ts
+new file mode 100644
+index 0000000..b5a4bc4
+--- /dev/null
++++ b/apps/api/tests/ai-model-info.test.ts
+@@ -0,0 +1,30 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import { messageModelInfoFromToolsJson, publicModelInfo } from "../src/services/ai-model-info.js";
++
++test("message history extracts model provenance without exposing the trace marker as a tool", () => {
++  const result = messageModelInfoFromToolsJson(JSON.stringify([
++    { type: "llm_model", llm: { source: "api", provider: "test.provider", model: "test_actual_model", modelBasis: "provider_response" } },
++    { actionId: "test_action", entityType: "feeding" },
++  ]));
++  assert.deepEqual(result, {
++    source: "api", provider: "test.provider", model: "test_actual_model", modelBasis: "provider_response",
++  });
++});
++
++test("legacy and malformed toolsJson produce null model metadata", () => {
++  assert.equal(messageModelInfoFromToolsJson(null), null);
++  assert.equal(messageModelInfoFromToolsJson("not-json"), null);
++  assert.equal(messageModelInfoFromToolsJson(JSON.stringify([{ actionId: "test_old_action" }])), null);
++});
++
++test("public model metadata rejects URL, control and overlong labels", () => {
++  for (const model of ["https://test.provider/model", "https:test.provider/model", "mailto:test@test.provider", "custom+scheme://test.provider/model", "test.provider/path/model", "test_model\nInjected", "x".repeat(201)]) {
++    assert.equal(publicModelInfo({ source: "api", provider: "test.provider", model }), null);
++  }
++  for (const model of ["org/test-model", "gpt-4o:latest", "vendor/path/model:preview"]) {
++    assert.deepEqual(publicModelInfo({ source: "api", provider: "test.provider", model }), {
++      source: "api", provider: "test.provider", model,
++    });
++  }
++});
+diff --git a/internal/backend/llm_preferences.go b/internal/backend/llm_preferences.go
+new file mode 100644
+index 0000000..0a9df91
+--- /dev/null
++++ b/internal/backend/llm_preferences.go
+@@ -0,0 +1,51 @@
++package backend
++
++import (
++	"context"
++)
++
++func rejectUnknownLlmPreferenceFields(body Object) error {
++	allowed := map[string]struct{}{
++		"feature": {}, "source": {}, "profileId": {}, "modelId": {},
++	}
++	for field := range body {
++		if _, ok := allowed[field]; !ok {
++			return apiError(400, "INVALID_LLM_PREFERENCE", "Only AI preference selection fields are accepted")
++		}
++	}
++	return nil
++}
++
++func (s *Server) registerLlmPreferences() {
++	s.Register("getWebAiPreferences", false, s.getLlmPreferences)
++	s.Register("upsertWebAiPreference", false, s.upsertLlmPreference)
++}
++
++func (s *Server) getLlmPreferences(ctx context.Context, r *Request) (Result, error) {
++	rows, err := many(ctx, s.DB, `SELECT jsonb_build_object(
++		'feature', feature, 'source', source, 'profileId', profile_id, 'modelId', model_id
++	) FROM llm_preferences WHERE user_id=$1 ORDER BY feature ASC`, r.Principal.UserID)
++	if err != nil {
++		return Result{}, err
++	}
++	preferences := make([]Object, 0, len(rows))
++	preferences = append(preferences, rows...)
++	return ok(Object{"preferences": preferences})
++}
++
++func (s *Server) upsertLlmPreference(ctx context.Context, r *Request) (Result, error) {
++	row, err := one(ctx, s.DB, `INSERT INTO llm_preferences(user_id,feature,source,profile_id,model_id)
++		VALUES($1,$2,$3,$4,$5)
++		ON CONFLICT(user_id,feature) DO UPDATE SET
++			source=EXCLUDED.source,
++			profile_id=EXCLUDED.profile_id,
++			model_id=EXCLUDED.model_id,
++			updated_at=CURRENT_TIMESTAMP
++		RETURNING jsonb_build_object(
++			'feature',feature,'source',source,'profileId',profile_id,'modelId',model_id
++		)`, r.Principal.UserID, text(r.Body["feature"]), text(r.Body["source"]), text(r.Body["profileId"]), text(r.Body["modelId"]))
++	if err != nil {
++		return Result{}, err
++	}
++	return ok(row)
++}
+diff --git a/internal/backend/llm_provenance.go b/internal/backend/llm_provenance.go
+new file mode 100644
+index 0000000..4ec04f6
+--- /dev/null
++++ b/internal/backend/llm_provenance.go
+@@ -0,0 +1,123 @@
++package backend
++
++import (
++	"encoding/json"
++	"net/url"
++	"regexp"
++	"strings"
++	"unicode"
++	"unicode/utf8"
++)
++
++var modelURLPrefix = regexp.MustCompile(`(?i)^(?:(?:[a-z][a-z0-9+.-]*://)|(?:https?|ftps?|wss?|file|data|javascript|mailto|blob|tel|ssh):|//|www\.)`)
++var modelURLHostPath = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+(?::[0-9]+)?/`)
++
++func safeModelIdentifier(value, apiKey string) string {
++	value = strings.TrimSpace(value)
++	if value == "" || utf8.RuneCountInString(value) > 200 || (apiKey != "" && strings.Contains(value, apiKey)) ||
++		modelURLPrefix.MatchString(value) || modelURLHostPath.MatchString(value) {
++		return ""
++	}
++	for _, char := range value {
++		if unicode.IsControl(char) {
++			return ""
++		}
++	}
++	if parsed, err := url.Parse(value); err == nil && parsed.IsAbs() && parsed.Host != "" {
++		return ""
++	}
++	return value
++}
++
++func nativeProviderLabel(config nativeProviderConfig) string {
++	provider := safeModelIdentifier(config.Mode, config.APIKey)
++	if endpoint, err := url.Parse(config.Endpoint); err == nil && endpoint.Hostname() != "" {
++		provider = safeModelIdentifier(endpoint.Hostname(), config.APIKey)
++	}
++	if provider == "" {
++		return "unknown"
++	}
++	return provider
++}
++
++func modelInfo(config nativeProviderConfig, echo, requested string, fixture bool) Object {
++	model := safeModelIdentifier(echo, config.APIKey)
++	basis := "provider_response"
++	if model == "" {
++		if fixture {
++			model = safeModelIdentifier(requested, config.APIKey)
++			if model == "" {
++				model = "test-fixture"
++			}
++			basis = "fixture"
++		} else {
++			model = safeModelIdentifier(requested, config.APIKey)
++			basis = "requested"
++		}
++	}
++	if model == "" {
++		model, basis = "unknown", "unknown"
++	}
++	return Object{"source": "api", "provider": nativeProviderLabel(config), "model": model, "modelBasis": basis}
++}
++
++// Persist only bounded public provider/model identifiers. Provider echoes are
++// untrusted: reject URL-shaped, control-bearing, overlong and credential-bearing labels.
++func nativeModelInfo(config nativeProviderConfig, result nativeAIResult) Object {
++	if config.Mode == "fixture" {
++		return modelInfo(config, "", "test-fixture", true)
++	}
++	return modelInfo(config, result.Model, config.Model, false)
++}
++
++func nativeASRModelInfo(config nativeProviderConfig, responseModel string) Object {
++	if config.Mode == "fixture" {
++		return modelInfo(config, "", "test-fixture", true)
++	}
++	return modelInfo(config, responseModel, config.ASRModel, false)
++}
++
++func nativeTTSModelInfo(config nativeProviderConfig) Object {
++	requested := config.TTSModel
++	if config.Mode == "fixture" {
++		return modelInfo(config, "", "test-fixture", true)
++	}
++	return modelInfo(config, "", requested, false)
++}
++
++func llmModelInfoFromToolsJSON(raw any) Object {
++	value := strings.TrimSpace(text(raw))
++	if value == "" || len(value) > 200000 {
++		return nil
++	}
++	var traces []any
++	if err := json.Unmarshal([]byte(value), &traces); err != nil {
++		return nil
++	}
++	for _, trace := range traces {
++		item := obj(trace)
++		if text(item["type"]) == "llm_model" {
++			return sanitizeModelInfo(item["llm"])
++		}
++	}
++	return nil
++}
++
++func sanitizeModelInfo(value any) Object {
++	item := obj(value)
++	if item == nil {
++		return nil
++	}
++	source := safeModelIdentifier(text(item["source"]), "")
++	provider := safeModelIdentifier(text(item["provider"]), "")
++	model := safeModelIdentifier(text(item["model"]), "")
++	if source == "" || utf8.RuneCountInString(source) > 40 || provider == "" || model == "" {
++		return nil
++	}
++	result := Object{"source": source, "provider": provider, "model": model}
++	switch basis := text(item["modelBasis"]); basis {
++	case "provider_response", "requested", "fixture", "unknown":
++		result["modelBasis"] = basis
++	}
++	return result
++}
+diff --git a/internal/backend/llm_provenance_test.go b/internal/backend/llm_provenance_test.go
+new file mode 100644
+index 0000000..d14a9b2
+--- /dev/null
++++ b/internal/backend/llm_provenance_test.go
+@@ -0,0 +1,144 @@
++package backend
++
++import (
++	"context"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"time"
++)
++
++func TestNativeProviderRecordsActualModel(t *testing.T) {
++	for _, streaming := range []bool{false, true} {
++		provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++			if r.Header.Get("Authorization") != "Bearer test_fake_key" {
++				t.Error("wrong provider credentials")
++			}
++			if streaming {
++				w.Header().Set("Content-Type", "text/event-stream")
++				_, _ = w.Write([]byte("data: {\"model\":\"test_actual_model\",\"choices\":[{\"delta\":{\"content\":\"test reply\"}}]}\n\ndata: [DONE]\n\n"))
++			} else {
++				w.Header().Set("Content-Type", "application/json")
++				_, _ = w.Write([]byte(`{"model":"test_actual_model","choices":[{"message":{"content":"test reply"}}]}`))
++			}
++		}))
++		config := nativeProviderConfig{Mode: "openai-compatible", Endpoint: provider.URL + "/test", APIKey: "test_fake_key", Model: "test_requested_alias", Timeout: time.Second}
++		answer, err := callNativeAI(context.Background(), config, "test_session", "test_baby", "test prompt", nil, nil)
++		provider.Close()
++		if err != nil {
++			t.Fatal(err)
++		}
++		info := nativeModelInfo(config, answer)
++		if info["model"] != "test_actual_model" || info["provider"] != "127.0.0.1" || info["modelBasis"] != "provider_response" {
++			t.Fatal(info)
++		}
++	}
++}
++
++func TestNativeModelInfoOmitsCredentialsAndPrivateURL(t *testing.T) {
++	info := nativeModelInfo(nativeProviderConfig{Mode: "openai-compatible", Endpoint: "https://test_user:test_password@example.test/private?token=test_secret", APIKey: "test_key", Model: "test_model"}, nativeAIResult{})
++	raw, err := jsonText(info)
++	if err != nil {
++		t.Fatal(err)
++	}
++	for _, secret := range []string{"test_user", "test_password", "private", "test_secret", "test_key"} {
++		if strings.Contains(raw, secret) {
++			t.Fatal("private configuration exposed")
++		}
++	}
++	if info["model"] != "test_model" || info["provider"] != "example.test" || info["modelBasis"] != "requested" {
++		t.Fatal(info)
++	}
++}
++
++func TestNativeModelEchoRejectsSecretsURLsControlsAndOverlongValues(t *testing.T) {
++	config := nativeProviderConfig{Mode: "openai-compatible", Endpoint: "https://provider.example/v1/chat/completions", APIKey: "test_private_key", Model: "test_requested_model"}
++	for _, echo := range []string{
++		"test_private_key_echo",
++		"https://provider.example/model?token=test_private_key",
++		"https:provider.example/model",
++		"mailto:test@example.test",
++		"custom+scheme://provider.example/model",
++		"provider.example/path/model",
++		"test_model\nInjected: test_private_key",
++		strings.Repeat("x", 201),
++	} {
++		info := nativeModelInfo(config, nativeAIResult{Model: echo})
++		if info["model"] != "test_requested_model" || info["modelBasis"] != "requested" {
++			t.Fatalf("unsafe echo was not replaced: %#v", info)
++		}
++		raw, err := jsonText(info)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if strings.Contains(raw, "test_private_key") || strings.Contains(raw, echo) {
++			t.Fatal("untrusted echo entered public provenance")
++		}
++	}
++}
++
++func TestNativeModelEchoAllowsOpaqueSlashAndColonIdentifiers(t *testing.T) {
++	config := nativeProviderConfig{Mode: "openai-compatible", Endpoint: "https://provider.example/v1/chat/completions", APIKey: "test_private_key", Model: "test_requested_model"}
++	for _, echo := range []string{"org/model:latest", "gpt-4o:2026-10", "vendor/path/model:preview", "vendor.example:model/path"} {
++		info := nativeModelInfo(config, nativeAIResult{Model: echo})
++		if info["model"] != echo || info["modelBasis"] != "provider_response" {
++			t.Fatalf("opaque model ID was rejected: %q: %#v", echo, info)
++		}
++	}
++}
++
++func TestLlmModelInfoFromToolsJsonKeepsHistoryMetadataOutOfToolList(t *testing.T) {
++	info := llmModelInfoFromToolsJSON(`[ {"type":"llm_model","llm":{"source":"api","provider":"test.provider","model":"test_actual_model","modelBasis":"provider_response"}}, {"actionId":"test_action"} ]`)
++	if info["model"] != "test_actual_model" || info["modelBasis"] != "provider_response" {
++		t.Fatal(info)
++	}
++	if got := llmModelInfoFromToolsJSON(`[{"actionId":"test_action"}]`); got != nil {
++		t.Fatalf("legacy tool trace should have null model info: %#v", got)
++	}
++	if got := llmModelInfoFromToolsJSON(`not-json`); got != nil {
++		t.Fatalf("invalid legacy toolsJson should remain readable with null model info: %#v", got)
++	}
++}
++
++func TestPassportASRUsesProviderEchoOrMarksRequestedModel(t *testing.T) {
++	for _, tc := range []struct {
++		name, response, wantModel, wantBasis string
++	}{
++		{"provider echo", `{"text":"test transcript","model":"test_actual_asr"}`, "test_actual_asr", "provider_response"},
++		{"requested fallback", `{"text":"test transcript"}`, "test_requested_asr", "requested"},
++		{"unsafe echo fallback", `{"text":"test transcript","model":"https://test.provider/model?key=test_private_key"}`, "test_requested_asr", "requested"},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++				if r.URL.Path != "/v1/audio/transcriptions" || r.Header.Get("Authorization") != "Bearer test_private_key" {
++					t.Errorf("unexpected request: %s", r.URL.Path)
++				}
++				w.Header().Set("Content-Type", "application/json")
++				_, _ = w.Write([]byte(tc.response))
++			}))
++			defer server.Close()
++			config := nativeProviderConfig{Mode: "openai-compatible", Endpoint: server.URL + "/v1/chat/completions", APIKey: "test_private_key", ASRModel: "test_requested_asr", Timeout: time.Second}
++			var responseModel string
++			transcript, err := (&Server{}).transcribePassportWav(context.Background(), config, []byte("test_audio"), func(model string) { responseModel = model })
++			if err != nil || transcript != "test transcript" {
++				t.Fatalf("transcribe: %q %v", transcript, err)
++			}
++			info := nativeASRModelInfo(config, responseModel)
++			if info["model"] != tc.wantModel || info["modelBasis"] != tc.wantBasis {
++				t.Fatal(info)
++			}
++			raw, err := jsonText(info)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if strings.Contains(raw, "test_private_key") {
++				t.Fatal("ASR metadata leaked configured credentials")
++			}
++		})
++	}
++	info := nativeTTSModelInfo(nativeProviderConfig{Mode: "openai-compatible", Endpoint: "https://test.provider/v1/chat/completions", TTSModel: "test_requested_tts"})
++	if info["model"] != "test_requested_tts" || info["modelBasis"] != "requested" {
++		t.Fatal(info)
++	}
++}
+diff --git a/packages/contracts/src/llm-preferences.ts b/packages/contracts/src/llm-preferences.ts
+new file mode 100644
+index 0000000..aaf7372
+--- /dev/null
++++ b/packages/contracts/src/llm-preferences.ts
+@@ -0,0 +1,67 @@
++import { Type, type Static } from "@sinclair/typebox";
++import { ApiErrorEnvelopeSchema } from "./common.js";
++import type { RouteDefinition } from "./routes.js";
++
++export const LlmPreferenceFeatureSchema = Type.Union([
++  Type.Literal("chat"),
++  Type.Literal("daily_summary"),
++  Type.Literal("tips"),
++  Type.Literal("record_parse"),
++  Type.Literal("nutrition_parse"),
++  Type.Literal("search"),
++  Type.Literal("growth_ocr"),
++  Type.Literal("medical_ocr"),
++  Type.Literal("voice"),
++]);
++export type LlmPreferenceFeature = Static<typeof LlmPreferenceFeatureSchema>;
++
++export const LlmPreferenceSourceSchema = Type.Union([
++  Type.Literal("api"),
++  Type.Literal("chatgpt"),
++]);
++export type LlmPreferenceSource = Static<typeof LlmPreferenceSourceSchema>;
++
++/** User-selected catalogue references only; never provider credentials or endpoints. */
++export const LlmPreferenceSelectionSchema = Type.Object({
++  feature: LlmPreferenceFeatureSchema,
++  source: LlmPreferenceSourceSchema,
++  profileId: Type.String({ minLength: 1, maxLength: 100 }),
++  modelId: Type.String({ minLength: 1, maxLength: 200 }),
++}, { $id: "LlmPreferenceSelection", additionalProperties: false });
++export type LlmPreferenceSelection = Static<typeof LlmPreferenceSelectionSchema>;
++
++export const LlmPreferencesResponseSchema = Type.Object({
++  data: Type.Object({ preferences: Type.Array(LlmPreferenceSelectionSchema) }, { additionalProperties: false }),
++}, { $id: "LlmPreferencesResponse", additionalProperties: false });
++export type LlmPreferencesResponse = Static<typeof LlmPreferencesResponseSchema>;
++
++export const UpsertLlmPreferenceResponseSchema = Type.Object({
++  data: LlmPreferenceSelectionSchema,
++}, { $id: "UpsertLlmPreferenceResponse", additionalProperties: false });
++export type UpsertLlmPreferenceResponse = Static<typeof UpsertLlmPreferenceResponseSchema>;
++
++export const LLM_PREFERENCE_ROUTE_DEFINITIONS: RouteDefinition[] = [
++  {
++    method: "GET",
++    path: "/api/v1/web/ai/preferences",
++    operationId: "getWebAiPreferences",
++    summary: "List AI feature selections for the authenticated user",
++    tags: ["Web AI"],
++    implementationStatus: "READY",
++    responses: { 200: LlmPreferencesResponseSchema, 401: ApiErrorEnvelopeSchema },
++  },
++  {
++    method: "PUT",
++    path: "/api/v1/web/ai/preferences",
++    operationId: "upsertWebAiPreference",
++    summary: "Save the authenticated user's selection for one AI feature",
++    tags: ["Web AI"],
++    implementationStatus: "READY",
++    body: LlmPreferenceSelectionSchema,
++    responses: {
++      200: UpsertLlmPreferenceResponseSchema,
++      400: ApiErrorEnvelopeSchema,
++      401: ApiErrorEnvelopeSchema,
++    },
++  },
++];
+diff --git a/prisma/migrations/202610200026_llm_preferences/migration.sql b/prisma/migrations/202610200026_llm_preferences/migration.sql
+new file mode 100644
+index 0000000..a45d3ba
+--- /dev/null
++++ b/prisma/migrations/202610200026_llm_preferences/migration.sql
+@@ -0,0 +1,18 @@
++CREATE TABLE "llm_preferences" (
++    "user_id" TEXT NOT NULL,
++    "feature" VARCHAR(32) NOT NULL,
++    "source" VARCHAR(16) NOT NULL,
++    "profile_id" VARCHAR(100) NOT NULL,
++    "model_id" VARCHAR(200) NOT NULL,
++    "created_at" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
++    "updated_at" TIMESTAMPTZ(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
++
++    CONSTRAINT "llm_preferences_pkey" PRIMARY KEY ("user_id", "feature"),
++    CONSTRAINT "llm_preferences_user_id_fkey" FOREIGN KEY ("user_id")
++        REFERENCES "users"("id") ON DELETE CASCADE ON UPDATE CASCADE,
++    CONSTRAINT "llm_preferences_feature_check" CHECK ("feature" IN (
++        'chat', 'daily_summary', 'tips', 'record_parse', 'nutrition_parse',
++        'search', 'growth_ocr', 'medical_ocr', 'voice'
++    )),
++    CONSTRAINT "llm_preferences_source_check" CHECK ("source" IN ('api', 'chatgpt'))
++);
+diff --git a/tests/integration/llm-preferences.test.ts b/tests/integration/llm-preferences.test.ts
+new file mode 100644
+index 0000000..11d64a1
+--- /dev/null
++++ b/tests/integration/llm-preferences.test.ts
+@@ -0,0 +1,195 @@
++import assert from "node:assert/strict";
++import { test } from "node:test";
++import crypto from "node:crypto";
++import fs from "node:fs";
++import os from "node:os";
++import path from "node:path";
++import { decodeJwt, SignJWT } from "jose";
++import { buildApiApp } from "../../apps/api/src/app.js";
++import { createDatabaseContext } from "../../packages/database/src/client.js";
++import { requireTestDatabaseUrl } from "../../packages/testkit/src/environment.js";
++import type { LlmPreferenceSelection } from "../../packages/contracts/src/llm-preferences.js";
++
++interface OwnedRun {
++  directory: string;
++  token: string;
++  database: string;
++  user: string;
++  password: string;
++  pgPort: number;
++  redisPort: number;
++}
++
++function readRun(): OwnedRun {
++  const file = process.env.BOOT02_RUN_FILE;
++  if (!file) throw new Error("Integration tests require the managed test runner");
++  const real = fs.realpathSync(file);
++  const parent = path.dirname(real);
++  if (path.dirname(parent) !== fs.realpathSync(os.tmpdir()) || !path.basename(parent).startsWith("growdesk-integration-")) {
++    throw new Error("Integration manifest is outside its private run");
++  }
++  const stat = fs.statSync(real);
++  if (stat.uid !== process.getuid?.() || stat.mode & 0o077) throw new Error("Unsafe manifest permissions");
++  const run = JSON.parse(fs.readFileSync(real, "utf8")) as OwnedRun;
++  if (run.directory !== parent || run.database !== "test_growdesk_integration" || run.user !== "test_runner" ||
++      !/^[a-f0-9]{32}$/.test(run.token) || !/^[a-f0-9]{48}$/.test(run.password) ||
++      !Number.isInteger(run.pgPort) || run.pgPort < 1025 || run.pgPort > 65535 ||
++      !Number.isInteger(run.redisPort) || run.redisPort < 1025 || run.redisPort > 65535 || run.redisPort === 6379) {
++    throw new Error("Invalid isolated integration identity");
++  }
++  return run;
++}
++
++test("SH-LLM-PREFERENCES: authenticated per-user selections persist in isolated PostgreSQL", async (t) => {
++  const run = readRun();
++  const jwtSecret = "integration-test-auth-secret-min-32-chars-long!";
++  const url = requireTestDatabaseUrl(
++    `postgresql://${run.user}:${run.password}@127.0.0.1:${run.pgPort}/${run.database}?sslmode=disable`,
++    { host: "127.0.0.1", port: run.pgPort, database: run.database, role: run.user, password: run.password },
++  );
++  let context = createDatabaseContext({ url });
++  let app = buildApiApp({ databaseContext: context, jwtSecret });
++  t.after(async () => {
++    await app.close();
++    await context.close();
++  });
++
++  const anonymousGet = await app.inject({ method: "GET", url: "/api/v1/web/ai/preferences" });
++  assert.equal(anonymousGet.statusCode, 401);
++  const anonymousPut = await app.inject({
++    method: "PUT",
++    url: "/api/v1/web/ai/preferences",
++    payload: { feature: "chat", source: "api", profileId: "test_profile", modelId: "test_model" },
++  });
++  assert.equal(anonymousPut.statusCode, 401);
++
++  const stamp = `${Date.now()}_${crypto.randomUUID().slice(0, 8)}`;
++  async function register(label: "a" | "b") {
++    const response = await app.inject({
++      method: "POST",
++      url: "/api/v1/auth/register",
++      payload: {
++        username: `test_llm_preferences_${label}_${stamp}`,
++        password: "test_password_llm_preferences_2026",
++        displayName: `test_llm_preferences_${label}_${stamp}`,
++        deviceLabel: "test_integration",
++      },
++    });
++    assert.equal(response.statusCode, 201, response.payload);
++    return response.json<{ data: { accessToken: string; user: { id: string } } }>().data;
++  }
++  const userA = await register("a");
++  const userB = await register("b");
++
++  async function get(token: string) {
++    return app.inject({ method: "GET", url: "/api/v1/web/ai/preferences", headers: { authorization: `Bearer ${token}` } });
++  }
++  async function put(token: string, value: LlmPreferenceSelection) {
++    return app.inject({
++      method: "PUT",
++      url: "/api/v1/web/ai/preferences",
++      headers: { authorization: `Bearer ${token}` },
++      payload: value,
++    });
++  }
++
++  const empty = await get(userA.accessToken);
++  assert.equal(empty.statusCode, 200, empty.payload);
++  assert.deepEqual(empty.json(), { data: { preferences: [] } });
++
++  const chat: LlmPreferenceSelection = { feature: "chat", source: "api", profileId: "test_profile_a", modelId: "test_model_a" };
++  const savedChat = await put(userA.accessToken, chat);
++  assert.equal(savedChat.statusCode, 200, savedChat.payload);
++  assert.deepEqual(savedChat.json(), { data: chat });
++
++  const overwrite: LlmPreferenceSelection = { ...chat, source: "chatgpt", profileId: "test_profile_b", modelId: "test_model_b" };
++  const updatedChat = await put(userA.accessToken, overwrite);
++  assert.equal(updatedChat.statusCode, 200, updatedChat.payload);
++  assert.deepEqual(updatedChat.json(), { data: overwrite });
++
++  const concurrent: LlmPreferenceSelection[] = [
++    { feature: "tips", source: "api", profileId: "test_tips_profile", modelId: "test_tips_model" },
++    { feature: "voice", source: "chatgpt", profileId: "test_voice_profile", modelId: "test_voice_model" },
++  ];
++  const concurrentResults = await Promise.all(concurrent.map(value => put(userA.accessToken, value)));
++  for (const response of concurrentResults) assert.equal(response.statusCode, 200, response.payload);
++
++  const userAList = await get(userA.accessToken);
++  assert.equal(userAList.statusCode, 200, userAList.payload);
++  const userAPreferences = userAList.json<{ data: { preferences: LlmPreferenceSelection[] } }>().data.preferences;
++  assert.deepEqual(userAPreferences, [overwrite, ...concurrent].sort((left, right) => left.feature.localeCompare(right.feature)));
++  assert.deepEqual(Object.keys(userAPreferences[0]!).sort(), ["feature", "modelId", "profileId", "source"]);
++
++  const outsiderEmpty = await get(userB.accessToken);
++  assert.equal(outsiderEmpty.statusCode, 200, outsiderEmpty.payload);
++  assert.deepEqual(outsiderEmpty.json(), { data: { preferences: [] } });
++  const userBChat: LlmPreferenceSelection = { feature: "chat", source: "api", profileId: "test_profile_b_user", modelId: "test_model_b_user" };
++  const userBWrite = await put(userB.accessToken, userBChat);
++  assert.equal(userBWrite.statusCode, 200, userBWrite.payload);
++  assert.deepEqual(
++    (await get(userB.accessToken)).json<{ data: { preferences: LlmPreferenceSelection[] } }>().data.preferences,
++    [userBChat],
++  );
++  assert.deepEqual(
++    (await get(userA.accessToken)).json<{ data: { preferences: LlmPreferenceSelection[] } }>().data.preferences,
++    [overwrite, ...concurrent].sort((left, right) => left.feature.localeCompare(right.feature)),
++  );
++
++  const invalidOwner = await app.inject({
++    method: "PUT",
++    url: "/api/v1/web/ai/preferences",
++    headers: { authorization: `Bearer ${userA.accessToken}` },
++    payload: { ...chat, userId: userB.user.id },
++  });
++  assert.equal(invalidOwner.statusCode, 400);
++  const invalidCredentialInput = await app.inject({
++    method: "PUT",
++    url: "/api/v1/web/ai/preferences",
++    headers: { authorization: `Bearer ${userA.accessToken}` },
++    payload: {
++      ...chat,
++      apiKey: "test_secret_must_not_be_accepted",
++      baseUrl: "https://invalid.test",
++      headers: { authorization: "test_secret_must_not_be_accepted" },
++    },
++  });
++  assert.equal(invalidCredentialInput.statusCode, 400);
++  const invalidLength = await put(userA.accessToken, { ...chat, profileId: "" });
++  assert.equal(invalidLength.statusCode, 400);
++
++  const claims = decodeJwt(userA.accessToken);
++  const mcpToken = await new SignJWT({ scope: "ai:read", sid: claims.sid })
++    .setProtectedHeader({ alg: "HS256", typ: "JWT" })
++    .setIssuer("growdesk-api")
++    .setAudience("http://127.0.0.1/mcp")
++    .setSubject(userA.user.id)
++    .setIssuedAt()
++    .setExpirationTime("5m")
++    .setJti(crypto.randomUUID())
++    .sign(new TextEncoder().encode(jwtSecret));
++  const mcpRead = await app.inject({ method: "GET", url: "/api/v1/web/ai/preferences", headers: { authorization: `Bearer ${mcpToken}` } });
++  assert.equal(mcpRead.statusCode, 401);
++  const mcpWrite = await app.inject({
++    method: "PUT",
++    url: "/api/v1/web/ai/preferences",
++    headers: { authorization: `Bearer ${mcpToken}` },
++    payload: { ...chat, feature: "search" },
++  });
++  assert.equal(mcpWrite.statusCode, 401);
++
++  const countBeforeRestart = await context.pool.query<{ count: number }>(
++    "SELECT count(*)::int AS count FROM llm_preferences WHERE user_id = $1",
++    [userA.user.id],
++  );
++  assert.equal(countBeforeRestart.rows[0]?.count, 3);
++  await app.close();
++  await context.close();
++  context = createDatabaseContext({ url });
++  app = buildApiApp({ databaseContext: context, jwtSecret });
++  const afterRestart = await get(userA.accessToken);
++  assert.equal(afterRestart.statusCode, 200, afterRestart.payload);
++  assert.deepEqual(
++    afterRestart.json<{ data: { preferences: LlmPreferenceSelection[] } }>().data.preferences,
++    [overwrite, ...concurrent].sort((left, right) => left.feature.localeCompare(right.feature)),
++  );
++});

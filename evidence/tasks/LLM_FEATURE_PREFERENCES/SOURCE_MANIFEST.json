@@ -1,0 +1,204 @@
+{
+  "status": "IMPLEMENTED_NOT_REVIEWED",
+  "baselineHead": "99105020eab8e786c2627ec921bad3ee2e6ccf8e",
+  "branch": "codex/llm-feature-preferences",
+  "scopeNote": "Server worktree was clean at task start. Includes only this task source and tests; evidence excluded from source diff.",
+  "files": [
+    {
+      "path": "apps/api/src/app.ts",
+      "trackedAtBaseline": true,
+      "sha256": "f92f33bed0604d35457003222b0170af4c96b307e5dce529e46582c503c89efa"
+    },
+    {
+      "path": "apps/api/src/routes/llm-preferences-routes.ts",
+      "trackedAtBaseline": false,
+      "sha256": "0b748360c3a0bf874779fcdf55213af58ae80700ba2db5043de5caaf2475a0a8"
+    },
+    {
+      "path": "apps/api/src/services/ai-model-info.ts",
+      "trackedAtBaseline": false,
+      "sha256": "d2cc37638bbf7739c91c8cd10d60fb48befc084f7e9837c5bb2a0bcfc93b8883"
+    },
+    {
+      "path": "apps/api/src/services/ai-service.ts",
+      "trackedAtBaseline": true,
+      "sha256": "9bcb836eaf1057f80e46092cf2568f801b68fd3b9f359ca136e9bf5387dcac96"
+    },
+    {
+      "path": "apps/api/src/services/llm-preferences-service.ts",
+      "trackedAtBaseline": false,
+      "sha256": "3117ebaca8d7d7e00fdac848259e7b39f39499ca929cea438787d5616fa71e53"
+    },
+    {
+      "path": "apps/api/src/services/web-ai-session-service.ts",
+      "trackedAtBaseline": true,
+      "sha256": "d5a4ce5461cfdca65fcb420f227c24e27060c863d146f44453b4588466ade1b2"
+    },
+    {
+      "path": "apps/api/tests/ai-model-info.test.ts",
+      "trackedAtBaseline": false,
+      "sha256": "a21521b437dde6b417f29e657b230158d41881d00fac4ab1b0adc0362a027fd1"
+    },
+    {
+      "path": "apps/worker/src/ai-processor.ts",
+      "trackedAtBaseline": true,
+      "sha256": "71b32024196184d8ba76176bffd88f4e46d7c5ef4033252cd1342f7011782fd4"
+    },
+    {
+      "path": "apps/worker/src/ai-provider.ts",
+      "trackedAtBaseline": true,
+      "sha256": "488f3f22664fcc7032ef05407a4c0a26830f8c07fc65d3f3e83b14497f00fd99"
+    },
+    {
+      "path": "apps/worker/tests/ai-provider.test.ts",
+      "trackedAtBaseline": true,
+      "sha256": "ebc9f6d1d388c1c2c021dd1f92fbd179f886c7f49e5b3f21aef0e25c646b7bbc"
+    },
+    {
+      "path": "contracts/openapi.json",
+      "trackedAtBaseline": true,
+      "sha256": "beb006be88f40905342bb728b831f55ec73d0e396a6c19cc4d80d3d03740a224"
+    },
+    {
+      "path": "internal/backend/ai_history.go",
+      "trackedAtBaseline": true,
+      "sha256": "eae1cf782d1cf587ba6207570ad75762f9d4f2d7481e05020f1b62ca121a42cc"
+    },
+    {
+      "path": "internal/backend/ai_provider.go",
+      "trackedAtBaseline": true,
+      "sha256": "ac5e74101099f6d941565828d15cc937952eea804b541b113db77e49cbde2e2c"
+    },
+    {
+      "path": "internal/backend/ai_run_commands.go",
+      "trackedAtBaseline": true,
+      "sha256": "460a53ed4b5a6b23ad8f97881423dcc66346943927ba7807880948218e8a3c6f"
+    },
+    {
+      "path": "internal/backend/ai_run_reads.go",
+      "trackedAtBaseline": true,
+      "sha256": "dd37fa2826a59eaf4b0f6dcba1f3a50a33cf22de3d3b39d22deefbb55d3b87cc"
+    },
+    {
+      "path": "internal/backend/auth.go",
+      "trackedAtBaseline": true,
+      "sha256": "86538a3512bc7bbbf28416fd53a7af5c57c354211b72e2e4bd4116ecc317c27d"
+    },
+    {
+      "path": "internal/backend/contract.go",
+      "trackedAtBaseline": true,
+      "sha256": "812b3b038502a82cc75909248a8019b99530ed7283d62c78e12da4b5a31f3412"
+    },
+    {
+      "path": "internal/backend/foundation_test.go",
+      "trackedAtBaseline": true,
+      "sha256": "735d6794c1ef2daed9efd4a04347f44dcea90b4873f91a54000865d2c590d866"
+    },
+    {
+      "path": "internal/backend/llm_preferences.go",
+      "trackedAtBaseline": false,
+      "sha256": "a3670a593da0ff7e27ac8ea3d30fae675a539d8c3647f69bc4d60c54c51d6346"
+    },
+    {
+      "path": "internal/backend/llm_provenance.go",
+      "trackedAtBaseline": false,
+      "sha256": "059e799225cbd18d09d16bb1e7ad4814b77c252f731d9f4e9b9371d0389caa50"
+    },
+    {
+      "path": "internal/backend/llm_provenance_test.go",
+      "trackedAtBaseline": false,
+      "sha256": "9b721202d55274496875c9b63ed4180a5dc99802526a87ed7b17e93bac074036"
+    },
+    {
+      "path": "internal/backend/native_exports.go",
+      "trackedAtBaseline": true,
+      "sha256": "5243af70735a02b95c63bc845a92f70348f7da619eb6cbc750163444af38e9dc"
+    },
+    {
+      "path": "internal/backend/native_media.go",
+      "trackedAtBaseline": true,
+      "sha256": "f813e3ac6cd972d1861fedf2f09e6fbc93423a8bb387700b91b648e5635b28a1"
+    },
+    {
+      "path": "internal/backend/native_processors.go",
+      "trackedAtBaseline": true,
+      "sha256": "481e366991c9c490bd1a047551005900995777b1362a6d66507c8d8c308b28d0"
+    },
+    {
+      "path": "internal/backend/passport_ws.go",
+      "trackedAtBaseline": true,
+      "sha256": "a958184b91f00cc54d7eb252951a1c57daea4a450d8be79aa2e9a61d291b2141"
+    },
+    {
+      "path": "internal/backend/register.go",
+      "trackedAtBaseline": true,
+      "sha256": "b2d702f6bbe2f1b29003c4ba1d551d216b7022fe85d4d61d2fa8d8d926e99fdc"
+    },
+    {
+      "path": "internal/backend/web_ai_sessions.go",
+      "trackedAtBaseline": true,
+      "sha256": "bce59225342a3bb2293bcc63d21038a8e83d4338505a725442b07f3b8be2b137"
+    },
+    {
+      "path": "packages/contracts/src/ai.ts",
+      "trackedAtBaseline": true,
+      "sha256": "7de9a1ce00f8611e1f8b30dba5b59b9fbf96a736c30e8ec40796654a50e1bda3"
+    },
+    {
+      "path": "packages/contracts/src/all-routes.ts",
+      "trackedAtBaseline": true,
+      "sha256": "ae49da7573badcca6e858ea93296264bfee79257b5a1de8dad9f7cc4c28c4a79"
+    },
+    {
+      "path": "packages/contracts/src/index.ts",
+      "trackedAtBaseline": true,
+      "sha256": "9f57b011af0bdfb203d0c52104b59a1e1577d910df7c45fe8cb429eee61b7868"
+    },
+    {
+      "path": "packages/contracts/src/llm-preferences.ts",
+      "trackedAtBaseline": false,
+      "sha256": "2623f539b258dd71fe65d60fdece905342275ef735618e02d435e0045c1d8c38"
+    },
+    {
+      "path": "packages/contracts/src/web-ai.ts",
+      "trackedAtBaseline": true,
+      "sha256": "25751e9ccf747363cb2712205502282a84b2e961f53e9f21f3752c712c93492f"
+    },
+    {
+      "path": "prisma/migrations/202610200026_llm_preferences/migration.sql",
+      "trackedAtBaseline": false,
+      "sha256": "22e0ecd5a041cd9c5dd668ad2e43aff2e17f3862adc3855e59ebed55d00f50af"
+    },
+    {
+      "path": "prisma/schema.prisma",
+      "trackedAtBaseline": true,
+      "sha256": "9c7e4190533a2d7940220ca61b3a09fad8b959ce930b986e1518399034a149f1"
+    },
+    {
+      "path": "scripts/contract-generator.mjs",
+      "trackedAtBaseline": true,
+      "sha256": "152ab18d1457c9f7457a786bbda4e4bfd459697ec44aee010e3e184a662717ba"
+    },
+    {
+      "path": "scripts/go-domain-integration.py",
+      "trackedAtBaseline": true,
+      "sha256": "e04aa2afa53cdef124354defe469d9473f4f16e13b9fc55e775fbe5d94a3bafd"
+    },
+    {
+      "path": "scripts/test-integration.py",
+      "trackedAtBaseline": true,
+      "sha256": "570f99a5ae1ebb339feabea6255234d93aed833b005ee614e7126c581972218d"
+    },
+    {
+      "path": "tests/integration/llm-preferences.test.ts",
+      "trackedAtBaseline": false,
+      "sha256": "957481d9a8173ae2b1216f71f2540cbcca0f77c1f122a68bacff33fabcbd3613"
+    },
+    {
+      "path": "tests/integration/web-ai-session-regression.test.ts",
+      "trackedAtBaseline": true,
+      "sha256": "ead7e4a131ccfc8732e4f3344acf6a1d8f31ca290bd24dd8bc901cd98171ea14"
+    }
+  ],
+  "diffSha256": "8afaaf8281fbef4d58e9e830745c4a7948ce99fd77aef6efaf0843e53ef62bf4"
+}

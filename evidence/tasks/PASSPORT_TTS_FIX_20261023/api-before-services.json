@@ -1,0 +1,7 @@
+{
+  "growdesk-api.service": "MainPID=1752897\nActiveState=active",
+  "baby-panel.service": "MainPID=1154557\nActiveState=active",
+  "growdesk-mcp-api.service": "MainPID=1154404\nActiveState=active",
+  "growdesk-mcp-web.service": "MainPID=1154407\nActiveState=active",
+  "growdesk-worker.service": "MainPID=0\nActiveState=inactive"
+}

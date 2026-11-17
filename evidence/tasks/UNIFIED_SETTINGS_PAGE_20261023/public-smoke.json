@@ -1,0 +1,50 @@
+{
+  "status": "PASS",
+  "publicAnonymousChecks": [
+    {
+      "route": "/settings",
+      "status": 200
+    },
+    {
+      "route": "/",
+      "status": 200
+    },
+    {
+      "route": "/api/ai/preferences",
+      "status": 401
+    },
+    {
+      "route": "/mcp",
+      "status": 401
+    },
+    {
+      "route": "/.well-known/oauth-protected-resource/mcp",
+      "status": 200
+    },
+    {
+      "asset": "/_next/static/chunks/3jta6jrk-jubq.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/0ol200__kly_p.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/3n6yuqbdxy7h9.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    }
+  ],
+  "services": {
+    "baby-panel.service": "MainPID=3531828\nActiveState=active",
+    "growdesk-api.service": "MainPID=3332735\nActiveState=active",
+    "growdesk-mcp-api.service": "MainPID=1154404\nActiveState=active",
+    "growdesk-mcp-web.service": "MainPID=1154407\nActiveState=active"
+  },
+  "authenticatedProductionTests": false,
+  "productionTestDataWritten": false,
+  "release": "/home/ubuntu/growdesk/unified-settings-releases/20261023",
+  "rollback": "sudo -n python3 -B deploy/unified-settings-web.py rollback"
+}

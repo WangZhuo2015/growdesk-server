@@ -1,0 +1,16 @@
+{
+  "collectedAtUtc": "2026-10-23T03:33:01.055398+00:00",
+  "service": "growdesk-api.service",
+  "querySinceUtc": "2026-10-23T00:00:00Z",
+  "redaction": "Allowlisted diagnostic fields only; no request IDs, actor IDs, transcript, reply, authentication, environment, or record contents.",
+  "events": [
+    {"time":"2026-10-23T03:18:11.951272071Z","level":"INFO","msg":"passport voice event","type":"asr.final","textBytes":27},
+    {"time":"2026-10-23T03:18:36.413456154Z","level":"INFO","msg":"passport voice event","type":"assistant.final","textBytes":165},
+    {"time":"2026-10-23T03:18:56.451139269Z","level":"INFO","msg":"passport voice event","type":"error","code":"TTS_PROVIDER_TIMEOUT"},
+    {"time":"2026-10-23T03:18:56.451165349Z","level":"INFO","msg":"passport speech outcome","phase":"synthesis","code":"TTS_PROVIDER_TIMEOUT","provider":"local-sherpa","pcmBytes":0,"sentBytes":0,"chunks":0,"peakAmplitude":0,"elapsedMs":20034},
+    {"time":"2026-10-23T03:19:28.6164696Z","level":"WARN","msg":"stream interrupted","operationId":"connectPassportWebSocket","streamType":"websocket","errorClass":"websocket_close","websocketCloseCode":1006},
+    {"time":"2026-10-23T03:19:46.435021023Z","level":"WARN","msg":"stream interrupted","operationId":"connectPassportWebSocket","streamType":"websocket","errorClass":"websocket_close","websocketCloseCode":1006},
+    {"time":"2026-10-23T03:19:46.687205631Z","level":"WARN","msg":"stream interrupted","operationId":"connectPassportWebSocket","streamType":"websocket","errorClass":"websocket_close","websocketCloseCode":1006},
+    {"time":"2026-10-23T03:29:48.342774321Z","level":"WARN","msg":"stream interrupted","operationId":"connectPassportWebSocket","streamType":"websocket","errorClass":"websocket_close","websocketCloseCode":1006}
+  ]
+}

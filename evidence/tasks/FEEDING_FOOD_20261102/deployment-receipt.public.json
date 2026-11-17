@@ -1,0 +1,25 @@
+{
+  "status": "APPLIED",
+  "phase": "verified",
+  "release": "/home/ubuntu/growdesk/feeding-food-releases/20261102-d0912afb57c0",
+  "manifestSha256": "d0912afb57c0976a143afd78e5634287f26c58be43581c7c95c1d454747401f1",
+  "webBuildId": "CcQtjDhwetuofUs6k5H60",
+  "webMainPid": 1382323,
+  "protectedPidsBeforeApply": {
+    "growdesk-api.service": 3208244,
+    "growdesk-daily-summary-worker.service": 3208386,
+    "growdesk-mcp-api.service": 224009,
+    "growdesk-mcp-web.service": 224010,
+    "growdesk-tts-warm-worker.service": 1238,
+    "growdesk-voice-control.service": 3948443
+  },
+  "protectedPidsAfterApply": {
+    "growdesk-api.service": 3208244,
+    "growdesk-daily-summary-worker.service": 3208386,
+    "growdesk-mcp-api.service": 224009,
+    "growdesk-mcp-web.service": 224010,
+    "growdesk-tts-warm-worker.service": 1238,
+    "growdesk-voice-control.service": 3948443
+  },
+  "appliedAtUtc": 1793596686
+}

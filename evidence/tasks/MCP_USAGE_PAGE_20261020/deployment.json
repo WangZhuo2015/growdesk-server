@@ -1,0 +1,23 @@
+{
+  "status": "DEPLOYED",
+  "buildId": "euYp6iTn1IJn1CXjI4Toy",
+  "beforePids": {
+    "baby-panel.service": 218861,
+    "growdesk-api.service": 1752897,
+    "growdesk-notifications-worker.service": 1753061,
+    "growdesk-mcp-api.service": 787332
+  },
+  "nginxMaster": 3929907,
+  "fragmentBeforeSha256": "88aa974d9dd16bb1bbae48fb2df0a22cf8eb7a03abdc2a777a50212f01f0a516",
+  "artifact": "/tmp/growdesk-mcp-usage-web-detached-20261020",
+  "oldArtifact": "/home/ubuntu/growdesk/mcp-releases/20261020/web/standalone-before-usage-20261020",
+  "productionDatabaseTouched": false,
+  "afterPids": {
+    "baby-panel.service": 218861,
+    "growdesk-api.service": 1752897,
+    "growdesk-notifications-worker.service": 1753061,
+    "growdesk-mcp-api.service": 787332
+  },
+  "fragmentAfterSha256": "b0197b1974647107b23a7614caa4f00bedffb46c3aa1b884fec33aa5ec3c3e42",
+  "mcpWebPid": 1047943
+}

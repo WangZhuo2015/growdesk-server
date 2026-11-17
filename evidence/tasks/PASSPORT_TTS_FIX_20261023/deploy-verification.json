@@ -1,0 +1,16 @@
+{
+  "recordedAtUtc": "2026-10-23T04:02:44.924736+00:00",
+  "installedFileHashChecks": {
+    "/srv/growdesk-tts/synthesize.py": true,
+    "/home/ubuntu/growdesk/bin/growdesk-api": true,
+    "/etc/sing-box/nginx.d/growdesk.conf": true
+  },
+  "apiService": {
+    "MainPID": "1752897",
+    "NRestarts": "0",
+    "ExecMainStartTimestamp": "Wed 2026-10-07 10:18:54 UTC",
+    "ActiveState": "active"
+  },
+  "mainApiRestarted": false,
+  "nginxConfigTest": "PASS"
+}

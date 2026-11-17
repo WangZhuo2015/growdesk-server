@@ -1,0 +1,61 @@
+{
+  "status": "PASS",
+  "authenticatedUserRequests": 0,
+  "checks": [
+    {
+      "url": "https://baby.zwang.fun/",
+      "status": 200,
+      "expected": 200
+    },
+    {
+      "url": "https://baby.zwang.fun/api/ai/preferences",
+      "status": 401,
+      "expected": 401
+    },
+    {
+      "url": "https://baby.zwang.fun/api/ai/chatgpt",
+      "status": 401,
+      "expected": 401
+    },
+    {
+      "url": "https://baby.zwang.fun/mcp",
+      "status": 401,
+      "expected": 401
+    },
+    {
+      "url": "https://baby.zwang.fun/.well-known/oauth-protected-resource/mcp",
+      "status": 200,
+      "expected": 200
+    },
+    {
+      "url": "http://127.0.0.1:3081/health/ready",
+      "status": 200,
+      "expected": 200
+    },
+    {
+      "url": "http://127.0.0.1:3092/health/ready",
+      "status": 200,
+      "expected": 200
+    },
+    {
+      "url": "https://ampere.zwang.fun:8443/health/ready",
+      "status": 200,
+      "expected": 200
+    },
+    {
+      "asset": "/_next/static/chunks/3jta6jrk-jubq.js",
+      "status": 200,
+      "matchesDeployedArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/0ol200__kly_p.js",
+      "status": 200,
+      "matchesDeployedArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/3n6yuqbdxy7h9.js",
+      "status": 200,
+      "matchesDeployedArtifact": true
+    }
+  ]
+}

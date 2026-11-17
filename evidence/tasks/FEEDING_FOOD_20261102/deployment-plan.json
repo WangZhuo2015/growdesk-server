@@ -1,0 +1,43 @@
+{
+  "task": "FEEDING_FOOD_20261102",
+  "status": "IMPLEMENTED_NOT_REVIEWED",
+  "webRepository": "/home/ubuntu/Github/baby_panel_for_cecilia",
+  "webMainBase": "ac498ea1bca6ac98d8006f5d873fb7230dd991d6",
+  "featureWorktree": "/tmp/growdesk-feeding-food-20261102",
+  "sourceBaseline": {
+    "path": "/home/ubuntu/Github/growdesk-server/evidence/tasks/OPENAI_OFFICIAL_API_20261030/web-source-baseline.json",
+    "sha256": "841ff561a03cc3b9305f67464bb49f69fa83bd386619162db62b7f5a55cabf26",
+    "stagedSource": "/tmp/growdesk-openai-defaults-web-20261030"
+  },
+  "staging": "/tmp/growdesk-feeding-food-release-20261102",
+  "releaseRoot": "/home/ubuntu/growdesk/feeding-food-releases",
+  "service": "baby-panel.service",
+  "baseline": {
+    "fragmentPath": "/etc/systemd/system/baby-panel.service",
+    "fragmentSha256": "23202def38541f9e373c3fe1b28ae9de4541e934008354f9c53a03749e2f6b65",
+    "workingDirectory": "/home/ubuntu/Github/baby_panel_for_cecilia",
+    "execStart": "/usr/bin/python3 /home/ubuntu/growdesk/openai-defaults-releases/20261030-a4a669577479/launch-web.py",
+    "dropins": {
+      "90-llm-settings-20261023.conf": "752ece1b334255dd090e0d2f7419d8a63fa8ca6784f10258976ec9a8eb25d23a",
+      "91-unified-settings-20261023.conf": "384af92e7b8d018034ab03b2c58f666374d1255b655b2f97c758a2624b30ab91",
+      "92-gpt-features-20261023.conf": "effb039ddfadad6922d99f25aafc8b252fa4661717ba2583b2543cc9d2148acc",
+      "zz-voice-chatgpt-migration.conf": "673739d0cc07f9ab8c8795ecb277cc030c5b8f3a539b2e048b5ea42d29984bb4",
+      "zzzzzzzz-openai-defaults-20261030.conf": "40681b030368ea75a119ea8af476a53ab1213282194db243f504a18a1b663832"
+    },
+    "launcherPath": "/home/ubuntu/growdesk/openai-defaults-releases/20261030-a4a669577479/launch-web.py",
+    "launcherSha256": "b9538fa533e41e29b95b99edcd3c900b13fd03fc6582efe24495417f6f5a51a9"
+  },
+  "newDropin": "/etc/systemd/system/baby-panel.service.d/zzzzzzzzz-feeding-food-20261102.conf",
+  "dropinChangesOnlyExecStart": true,
+  "protectedUnits": [
+    "growdesk-api.service",
+    "growdesk-mcp-api.service",
+    "growdesk-mcp-web.service",
+    "growdesk-daily-summary-worker.service",
+    "growdesk-tts-warm-worker.service",
+    "growdesk-voice-control.service"
+  ],
+  "servicesRestarted": ["baby-panel.service"],
+  "runtimeFilesAllowedAfterActivation": ["web/.next/cache/", "web/data/"],
+  "rollback": "Remove only this task's hash-matched drop-in, daemon-reload, restart baby-panel, and retain the immutable release. Refuse unknown unit/drop-in/launcher changes."
+}

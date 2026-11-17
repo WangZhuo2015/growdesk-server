@@ -1,0 +1,150 @@
+[*] Changed the `ai_archive_entries` table
+  [*] Renamed index `ai_archive_entries_source_unique` to `ai_archive_entries_source_batch_id_source_table_source_id_key`
+
+[*] Changed the `ai_messages` table
+  [*] Renamed the foreign key "fk_ai_messages_session" to "ai_messages_session_id_fkey"
+
+[*] Changed the `ai_run_events` table
+  [*] Renamed the foreign key "fk_ai_run_events_run" to "ai_run_events_run_id_fkey"
+  [*] Renamed index `uq_ai_run_events_seq` to `ai_run_events_run_id_sequence_key`
+
+[*] Changed the `ai_runs` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed the foreign key "fk_ai_runs_baby" to "ai_runs_baby_id_fkey"
+  [*] Renamed the foreign key "fk_ai_runs_session" to "ai_runs_session_id_fkey"
+  [*] Renamed the foreign key "fk_ai_runs_task_execution" to "ai_runs_id_fkey"
+  [*] Renamed the foreign key "fk_ai_runs_user" to "ai_runs_user_id_fkey"
+
+[*] Changed the `ai_sessions` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed the foreign key "fk_ai_sessions_baby" to "ai_sessions_baby_id_fkey"
+  [*] Renamed the foreign key "fk_ai_sessions_user" to "ai_sessions_user_id_fkey"
+
+[*] Changed the `attachments` table
+  [*] Altered column `sha256` (type changed)
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed the foreign key "fk_attachments_family_id_fkey" to "attachments_family_id_fkey"
+  [*] Renamed the foreign key "fk_attachments_uploader_id_fkey" to "attachments_uploader_id_fkey"
+
+[*] Changed the `baby_food_plans` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed the foreign key "fk_baby_food_plans_family_id_baby_id_fkey" to "baby_food_plans_family_id_baby_id_fkey"
+  [*] Renamed the foreign key "fk_baby_food_plans_family_id_fkey" to "baby_food_plans_family_id_fkey"
+  [*] Renamed index `uq_baby_food_plans_baby_id` to `baby_food_plans_baby_id_key`
+  [*] Renamed index `uq_baby_food_plans_family_baby` to `baby_food_plans_family_id_baby_id_key`
+
+[*] Changed the `bff_sessions` table
+  [*] Altered column `session_secret_hash` (type changed)
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed the foreign key "fk_bff_sessions_session_id_fkey" to "bff_sessions_session_id_fkey"
+  [*] Renamed the foreign key "fk_bff_sessions_user_id_fkey" to "bff_sessions_user_id_fkey"
+
+[*] Changed the `daily_summaries` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed the foreign key "fk_daily_summaries_baby" to "daily_summaries_baby_id_fkey"
+  [*] Renamed the foreign key "fk_daily_summaries_family" to "daily_summaries_family_id_fkey"
+  [*] Renamed index `uq_daily_summaries_baby_date` to `daily_summaries_baby_id_target_date_key`
+
+[*] Changed the `family_book_statuses` table
+  [-] Removed foreign key on columns (family_id)
+  [+] Added foreign key on columns (family_id)
+  [*] Renamed index `uq_family_book_status` to `family_book_statuses_family_id_book_id_key`
+
+[*] Changed the `family_changes` table
+  [*] Renamed the primary key on columns (family_id, cursor)
+
+[*] Changed the `family_food_statuses` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed the foreign key "fk_family_food_statuses_family_id_fkey" to "family_food_statuses_family_id_fkey"
+  [*] Renamed index `uq_family_food_statuses` to `family_food_statuses_family_id_food_item_id_key`
+
+[*] Changed the `food_library_items` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed the foreign key "fk_food_library_items_family_id_fkey" to "food_library_items_family_id_fkey"
+
+[*] Changed the `food_records` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed the foreign key "fk_food_records_family_id_baby_id_fkey" to "food_records_family_id_baby_id_fkey"
+  [*] Renamed the foreign key "fk_food_records_family_id_fkey" to "food_records_family_id_fkey"
+
+[*] Changed the `growth_measurements` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed the foreign key "fk_growth_measurements_family_id_baby_id_fkey" to "growth_measurements_family_id_baby_id_fkey"
+  [*] Renamed the foreign key "fk_growth_measurements_family_id_fkey" to "growth_measurements_family_id_fkey"
+
+[*] Changed the `idempotency_receipts` table
+  [*] Renamed the primary key on columns (actor_id, scope_id, command_id)
+
+[*] Changed the `legacy_idempotency_mappings` table
+  [-] Removed index on columns (source_batch_id, source_table, source_id)
+  [*] Renamed index `uq_legacy_idempotency_type_source` to `legacy_idempotency_mappings_target_entity_type_source_key_key`
+
+[*] Changed the `medical_report_attachments` table
+  [*] Renamed the foreign key "fk_medical_report_attachments_attachment_id_fkey" to "medical_report_attachments_attachment_id_fkey"
+  [*] Renamed the foreign key "fk_medical_report_attachments_report_id_fkey" to "medical_report_attachments_report_id_fkey"
+  [*] Renamed index `uq_medical_report_attachments` to `medical_report_attachments_report_id_attachment_id_key`
+
+[*] Changed the `medical_reports` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed the foreign key "fk_medical_reports_caregiver_id_fkey" to "medical_reports_caregiver_id_fkey"
+  [*] Renamed the foreign key "fk_medical_reports_family_id_baby_id_fkey" to "medical_reports_family_id_baby_id_fkey"
+  [*] Renamed the foreign key "fk_medical_reports_family_id_fkey" to "medical_reports_family_id_fkey"
+
+[*] Changed the `notifications` table
+  [*] Renamed the foreign key "fk_notifications_user_id_fkey" to "notifications_user_id_fkey"
+
+[*] Changed the `push_devices` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed the foreign key "fk_push_devices_user_id_fkey" to "push_devices_user_id_fkey"
+  [*] Renamed index `uq_push_devices_user_installation` to `push_devices_user_id_installation_id_key`
+
+[*] Changed the `supplement_products` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed the foreign key "fk_supplement_products_family_id_fkey" to "supplement_products_family_id_fkey"
+
+[*] Changed the `supplement_records` table
+  [-] Removed index on columns (product_id)
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed the foreign key "fk_supplement_records_family_id_baby_id_fkey" to "supplement_records_family_id_baby_id_fkey"
+  [*] Renamed the foreign key "fk_supplement_records_family_id_fkey" to "supplement_records_family_id_fkey"
+  [*] Renamed the foreign key "fk_supplement_records_product_id_fkey" to "supplement_records_product_id_fkey"
+  [*] Renamed the foreign key "fk_supplement_records_recorded_by_user_id_fkey" to "supplement_records_recorded_by_user_id_fkey"
+
+[*] Changed the `supplement_schedules` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed the foreign key "fk_supplement_schedules_family_id_baby_id_fkey" to "supplement_schedules_family_id_baby_id_fkey"
+  [*] Renamed the foreign key "fk_supplement_schedules_family_id_fkey" to "supplement_schedules_family_id_fkey"
+  [*] Renamed the foreign key "fk_supplement_schedules_product_id_fkey" to "supplement_schedules_product_id_fkey"
+
+[*] Changed the `timeline_entries` table
+  [*] Renamed index `uq_timeline_entries_entity` to `timeline_entries_family_id_baby_id_entity_type_entity_id_key`
+
+[*] Changed the `user_changes` table
+  [*] Renamed the primary key on columns (user_id, cursor)
+
+[*] Changed the `vaccine_doses` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed index `uq_vaccine_doses_vaccine_dose` to `vaccine_doses_vaccine_id_dose_number_key`
+
+[*] Changed the `vaccine_records` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed the foreign key "fk_vaccine_records_caregiver_id_fkey" to "vaccine_records_caregiver_id_fkey"
+  [*] Renamed the foreign key "fk_vaccine_records_family_id_baby_id_fkey" to "vaccine_records_family_id_baby_id_fkey"
+  [*] Renamed the foreign key "fk_vaccine_records_family_id_fkey" to "vaccine_records_family_id_fkey"
+
+[*] Changed the `vaccine_schedule_entries` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+
+[*] Changed the `vaccine_schedules` table
+  [*] Renamed index `uq_vaccine_schedules_code_dose` to `vaccine_schedules_vaccine_code_dose_number_key`
+
+[*] Changed the `vaccine_selections` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+  [*] Renamed index `uq_vaccine_selections_baby_vaccine_dose` to `vaccine_selections_baby_id_vaccine_id_dose_number_key`
+
+[*] Changed the `vaccine_strategy_groups` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+
+[*] Changed the `vaccines` table
+  [*] Altered column `updated_at` (default changed from `Some(Now)` to `None`)
+Loaded Prisma config from ../../../../tmp/growdesk-prisma-compare-config-xcaarafa/baseline.prisma.config.ts.

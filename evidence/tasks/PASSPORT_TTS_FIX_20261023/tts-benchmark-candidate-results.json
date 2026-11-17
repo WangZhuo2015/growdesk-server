@@ -1,0 +1,173 @@
+{
+  "limits": {
+    "addressSpaceBytes": 4294967296,
+    "perChildWallSeconds": 90,
+    "perProcessCpuSecondsHard": 89,
+    "runsAreSequential": true
+  },
+  "networkUsed": false,
+  "productionApiOrDatabaseUsed": false,
+  "results": {
+    "candidate_threads1_run1": {
+      "derivedOnlyByNumThreads": true,
+      "ffmpegMs": 88.987,
+      "pcm24k": {
+        "bytes": 488734,
+        "durationMs": 10181.958,
+        "nonzeroSamples": 239497,
+        "peakAmplitude": 16614,
+        "rmsAmplitude": 1832.815
+      },
+      "rendererSourceSha256": "2d9431ff06a61ebf85eb4d85ab9cf3a44b656341895a22fe6cf307e6c7fa62a5",
+      "run": 1,
+      "status": "ok",
+      "synthWallMs": 23226.4,
+      "textBytes": 167,
+      "textPrefix": "test_",
+      "threads": 1,
+      "totalWallMs": 23487.589,
+      "wav": {
+        "bytes": 898092,
+        "channels": 1,
+        "durationMs": 10181.95,
+        "frameCount": 449024,
+        "nonzeroSamples": 439659,
+        "peakAmplitude": 16598,
+        "sampleRate": 44100,
+        "sampleWidthBytes": 2
+      }
+    },
+    "candidate_threads2_run1": {
+      "derivedOnlyByNumThreads": true,
+      "ffmpegMs": 84.806,
+      "pcm24k": {
+        "bytes": 488734,
+        "durationMs": 10181.958,
+        "nonzeroSamples": 239695,
+        "peakAmplitude": 13768,
+        "rmsAmplitude": 1717.385
+      },
+      "rendererSourceSha256": "d530dc73eff3c7fea4c3b74ac6baf5343738804f8093f6d39bf8a2d3474186b0",
+      "run": 1,
+      "status": "ok",
+      "synthWallMs": 14813.239,
+      "textBytes": 167,
+      "textPrefix": "test_",
+      "threads": 2,
+      "totalWallMs": 15069.496,
+      "wav": {
+        "bytes": 898092,
+        "channels": 1,
+        "durationMs": 10181.95,
+        "frameCount": 449024,
+        "nonzeroSamples": 439993,
+        "peakAmplitude": 13819,
+        "sampleRate": 44100,
+        "sampleWidthBytes": 2
+      }
+    },
+    "candidate_threads4_run1": {
+      "asr": {
+        "exitCode": 0,
+        "offlineWrapper": {
+          "runShSha256": "50c3a589c72bfa91a94075c64cac0a53a78768f3810162fc66b8ea155ab699c6",
+          "sensevoicePySha256": "d0facc9665aa87c0fed8bb845d46b210cb8a374708e218a189a59b19adbb22c4"
+        },
+        "recognizedText": "ht\u5b9d\u5b9d\u521a\u521a\u559d\u4e86140\u6beb\u5347\u914d\u65b9\u5976\uff0c\u6211\u5df2\u7ecf\u4e3a\u4f60\u51c6\u5907\u597d\u8bb0\u5f55\uff0c\u4f60\u53ef\u4ee5\u6309\u786e\u8ba4\u952e\u4fdd\u5b58\uff0c\u4e5f\u53ef\u4ee5\u7ee7\u7eed\u544a\u8bc9\u6211\u5b9e\u9645\u5582\u5976\u65f6\u95f4\u540e\u8865\u5145\u8bf4\u660e\u3002",
+        "status": "ok",
+        "stderr": "",
+        "wallMs": 3113.914
+      },
+      "derivedOnlyByNumThreads": false,
+      "ffmpegMs": 88.546,
+      "pcm24k": {
+        "bytes": 488734,
+        "durationMs": 10181.958,
+        "nonzeroSamples": 239408,
+        "peakAmplitude": 12987,
+        "rmsAmplitude": 1712.797
+      },
+      "rendererSourceSha256": "dbe56d3094a9ef2e1334e59e8af0a2e5270dea30d67e49e1ac29936226027a65",
+      "run": 1,
+      "status": "ok",
+      "synthWallMs": 12439.523,
+      "textBytes": 167,
+      "textPrefix": "test_",
+      "threads": 4,
+      "totalWallMs": 15815.403,
+      "wav": {
+        "bytes": 898092,
+        "channels": 1,
+        "durationMs": 10181.95,
+        "frameCount": 449024,
+        "nonzeroSamples": 439472,
+        "peakAmplitude": 12988,
+        "sampleRate": 44100,
+        "sampleWidthBytes": 2
+      }
+    },
+    "candidate_threads4_run2": {
+      "derivedOnlyByNumThreads": false,
+      "ffmpegMs": 85.419,
+      "pcm24k": {
+        "bytes": 488734,
+        "durationMs": 10181.958,
+        "nonzeroSamples": 239499,
+        "peakAmplitude": 13553,
+        "rmsAmplitude": 1488.726
+      },
+      "rendererSourceSha256": "dbe56d3094a9ef2e1334e59e8af0a2e5270dea30d67e49e1ac29936226027a65",
+      "run": 2,
+      "status": "ok",
+      "synthWallMs": 12767.461,
+      "textBytes": 167,
+      "textPrefix": "test_",
+      "threads": 4,
+      "totalWallMs": 13023.105,
+      "wav": {
+        "bytes": 898092,
+        "channels": 1,
+        "durationMs": 10181.95,
+        "frameCount": 449024,
+        "nonzeroSamples": 439593,
+        "peakAmplitude": 13642,
+        "sampleRate": 44100,
+        "sampleWidthBytes": 2
+      }
+    },
+    "candidate_threads4_run3": {
+      "derivedOnlyByNumThreads": false,
+      "ffmpegMs": 85.747,
+      "pcm24k": {
+        "bytes": 488734,
+        "durationMs": 10181.958,
+        "nonzeroSamples": 239466,
+        "peakAmplitude": 15571,
+        "rmsAmplitude": 1668.21
+      },
+      "rendererSourceSha256": "dbe56d3094a9ef2e1334e59e8af0a2e5270dea30d67e49e1ac29936226027a65",
+      "run": 3,
+      "status": "ok",
+      "synthWallMs": 12424.324,
+      "textBytes": 167,
+      "textPrefix": "test_",
+      "threads": 4,
+      "totalWallMs": 12681.717,
+      "wav": {
+        "bytes": 898092,
+        "channels": 1,
+        "durationMs": 10181.95,
+        "frameCount": 449024,
+        "nonzeroSamples": 439628,
+        "peakAmplitude": 15578,
+        "sampleRate": 44100,
+        "sampleWidthBytes": 2
+      }
+    }
+  },
+  "schemaVersion": 2,
+  "source": "/tmp/growdesk-passport-fix-20261023/deploy/tts/synthesize.py",
+  "sourceSha256": "dbe56d3094a9ef2e1334e59e8af0a2e5270dea30d67e49e1ac29936226027a65",
+  "textBytes": 167,
+  "updatedAtUtc": "2026-10-23T03:55:00.522924+00:00"
+}

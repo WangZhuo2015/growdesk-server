@@ -1,0 +1,14 @@
+{
+  "status": "PASS",
+  "scenarios": [
+    "missing-client lookup returned 404 before restore",
+    "invalid redirect, scope, confidential method, secret-bearing export, and non-dynamic client rejected",
+    "explicit test, production-loopback, remote-TLS, and connection-string override guards passed",
+    "two concurrent restores produced one INSERT and one no-op",
+    "same client ID and exact public metadata persisted with NULL secret hash",
+    "callback, scope, and name conflicts failed without overwriting the row",
+    "restored client completed S256 authorization-code exchange and MCP audience validation"
+  ],
+  "owner": "21d33356783768f0",
+  "environment": "owned-postgresql-18-redis-8"
+}

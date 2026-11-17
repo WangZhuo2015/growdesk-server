@@ -1,0 +1,21 @@
+{
+  "status": "PASS",
+  "scope": "owned Go + PostgreSQL/Redis + isolated Next HTTP MCP/OAuth",
+  "cases": [
+    "public discovery and unauthenticated Bearer challenge reach repaired MCP route",
+    "cached legacy client fails before recovery and trusted same-ID restoration enables the existing Web consent URL",
+    "real BFF login, consent, S256 code exchange and one-use replay rejection",
+    "MCP token cannot authenticate app API and another user cannot authorize the baby",
+    "MCP SDK initialize, original 32-tool catalogue and real grant-bound baby profile",
+    "real MCP tool write/read and duplicate JSON-RPC id produce only one durable record",
+    "supplement product retries replay one PostgreSQL receipt and one product",
+    "mixed care/supplement/food-plan transaction commits together and safely replays after CAS version changes",
+    "real PostgreSQL second-INSERT failure rolls back both domain rows and receipts/change/cursor/timeline",
+    "restore-latest retry durably replays the same snapshot without restoring the next deleted row",
+    "refresh cannot expand scope and narrowed read-only credentials cannot write",
+    "grant revocation immediately denies both access and refresh credentials",
+    "revocation ignores wrong or unknown token-type hints and revokes the real grant",
+    "real PG barrier serializes account deletion before queued MCP write; revoked writer commits no side effects"
+  ],
+  "runtimeLog": "/tmp/growdesk-mcp-web-owned-hwt3ocao/web-runtime.log"
+}

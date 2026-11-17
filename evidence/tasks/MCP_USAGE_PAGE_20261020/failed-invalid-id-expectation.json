@@ -1,0 +1,10 @@
+{
+  "status": "FAIL",
+  "scope": "owned Go + PostgreSQL/Redis + isolated Next HTTP MCP/OAuth",
+  "cases": [
+    "public discovery and unauthenticated Bearer challenge reach repaired MCP route",
+    "cached legacy client fails before recovery and trusted same-ID restoration enables the existing Web consent URL",
+    "real BFF login, consent, S256 code exchange and one-use replay rejection"
+  ],
+  "runtimeLog": "/tmp/growdesk-mcp-web-owned-x45keh2t/web-runtime.log"
+}

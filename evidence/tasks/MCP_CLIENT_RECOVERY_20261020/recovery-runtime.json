@@ -1,0 +1,14 @@
+{
+  "status": "LEGACY_CLIENT_REGISTRATION_RESTORED",
+  "time": "2026-10-20T17:04:57.577631+00:00",
+  "clientId": "dcr_2731fb99d89741eea6dc315906c97232",
+  "publicAuthorizationPreflightStatus": 200,
+  "loginStillRequired": true,
+  "originalRedirectPreserved": true,
+  "originalScopesPreserved": true,
+  "originalAuthMethodPreserved": true,
+  "grantsOrTokensRestored": false,
+  "realUserLoginOrToolCallPerformed": false,
+  "sourceSha256": "8d31c5edd92089fba9889ec3a15a22e14f5869b3730d684546763aaf5b1a7603",
+  "scriptSha256": "deb2bec61b7d2072de448350c56f45165317d8ce7b2672d599f66525fd3e8da9"
+}

@@ -1,0 +1,18 @@
+{
+  "status": "PASS",
+  "ownedLoopbackOnly": true,
+  "httpStatus": 204,
+  "loggedFields": [
+    "bytesSent",
+    "requestCompletion",
+    "requestId",
+    "requestTime",
+    "status",
+    "time",
+    "upstreamConnectTime",
+    "upstreamHeaderTime",
+    "upstreamResponseTime",
+    "upstreamStatus"
+  ],
+  "queryAndAuthExcluded": true
+}

@@ -1,0 +1,155 @@
+{
+  "status": "PASS",
+  "candidate": "/tmp/growdesk-passport-hotfix-0dwon0h6",
+  "go_version": "go version go1.27.0 linux/arm64",
+  "services": {
+    "postgres": "postgres:18",
+    "redis": "redis:8"
+  },
+  "database_guard": {
+    "host": "127.0.0.1",
+    "database_prefix": "test_",
+    "role_prefix": "test_",
+    "database_and_role_match_owned_environment": true,
+    "non_default_port": true,
+    "database_owner_role_is_non_superuser": true,
+    "database_and_role_exact_match": true,
+    "port_non_default": true
+  },
+  "migrations": {
+    "prisma": 25,
+    "native": 4
+  },
+  "tests_requested": [
+    "TestPassportFoodCatalogContextIntegration",
+    "TestPassportConfirmedRecordsIntegration",
+    "TestPassportConfirmationRevocationIntegration",
+    "TestPassportShortTurnWebSocketIntegration"
+  ],
+  "test_events": [
+    {
+      "test": "TestPassportFoodCatalogContextIntegration/catalog_is_limited_to_global_and_the_verified_family",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportFoodCatalogContextIntegration/food_card_displays_real_catalog_names",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportFoodCatalogContextIntegration/unknown_and_other-family_foods_cannot_hydrate_a_card/unknown",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportFoodCatalogContextIntegration/unknown_and_other-family_foods_cannot_hydrate_a_card/other_family",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportFoodCatalogContextIntegration/unknown_and_other-family_foods_cannot_hydrate_a_card",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportFoodCatalogContextIntegration/confirmation_rejects_unknown_and_cross-family_food_references_without_writes/unknown",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportFoodCatalogContextIntegration/confirmation_rejects_unknown_and_cross-family_food_references_without_writes/other_family",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportFoodCatalogContextIntegration/confirmation_rejects_unknown_and_cross-family_food_references_without_writes",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportFoodCatalogContextIntegration/confirm_rejects_a_catalog_item_deleted_after_its_card_was_hydrated",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportFoodCatalogContextIntegration/receipt_replay_returns_the_committed_record_after_catalog_deletion",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportFoodCatalogContextIntegration/catalog_reload_rejects_a_revoked_device",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportFoodCatalogContextIntegration/catalog_reload_rejects_revoked_baby_membership",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportFoodCatalogContextIntegration",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportConfirmedRecordsIntegration/feeding",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportConfirmedRecordsIntegration/sleep",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportConfirmedRecordsIntegration/diaper",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportConfirmedRecordsIntegration/food_alias",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportConfirmedRecordsIntegration/supplement_alias",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportConfirmedRecordsIntegration/growth_alias",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportConfirmedRecordsIntegration/missing_required_field_writes_no_record",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportConfirmedRecordsIntegration/non-create_operation_writes_no_record",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportConfirmedRecordsIntegration",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportConfirmationRevocationIntegration/revoked_before_confirmation_is_denied",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportConfirmationRevocationIntegration/expired_principal_is_rejected_before_database_mutation",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportConfirmationRevocationIntegration/current_writable_baby_scope_rejects_a_stale_principal_family",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportConfirmationRevocationIntegration/revocation_wins_while_confirmation_waits_for_family_lock",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportConfirmationRevocationIntegration/scope_revocation_while_waiting_for_family_lock_is_rechecked",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportConfirmationRevocationIntegration/confirmation_holds_device_authorization_through_commit",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportConfirmationRevocationIntegration",
+      "action": "pass"
+    },
+    {
+      "test": "TestPassportShortTurnWebSocketIntegration",
+      "action": "pass"
+    }
+  ],
+  "top_level_pass": 4,
+  "fail_events": 0,
+  "skip_events": 0,
+  "external_provider_calls": false
+}

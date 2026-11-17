@@ -1,0 +1,71 @@
+{
+  "status": "PASS",
+  "scope": "public anonymous GET only; no production test login or writes",
+  "checks": [
+    {
+      "path": "/",
+      "status": 200,
+      "cacheControl": "s-maxage=31536000"
+    },
+    {
+      "path": "/family/ai-usage",
+      "status": 200,
+      "cacheControl": "s-maxage=31536000"
+    },
+    {
+      "path": "/api/mcp/usage",
+      "status": 401,
+      "cacheControl": "no-store"
+    },
+    {
+      "path": "/mcp",
+      "status": 401,
+      "cacheControl": "no-store"
+    },
+    {
+      "path": "/.well-known/oauth-authorization-server",
+      "status": 200,
+      "cacheControl": "no-store"
+    },
+    {
+      "path": "/oauth/authorize",
+      "status": 200,
+      "cacheControl": "no-store"
+    },
+    {
+      "path": "/_mcp-assets/_next/static/chunks/4bd1b696-92152b0f5947070d.js",
+      "status": 200,
+      "cacheControl": "public, max-age=31536000, immutable"
+    },
+    {
+      "path": "/_mcp-assets/_next/static/chunks/794-a3c6349e754e6fcd.js",
+      "status": 200,
+      "cacheControl": "public, max-age=31536000, immutable"
+    },
+    {
+      "path": "/_mcp-assets/_next/static/chunks/app/oauth/authorize/page-68b920a5273951a5.js",
+      "status": 200,
+      "cacheControl": "public, max-age=31536000, immutable"
+    },
+    {
+      "path": "/_mcp-assets/_next/static/chunks/main-app-8be97cc641d200e4.js",
+      "status": 200,
+      "cacheControl": "public, max-age=31536000, immutable"
+    },
+    {
+      "path": "/_mcp-assets/_next/static/chunks/polyfills-42372ed130431b0a.js",
+      "status": 200,
+      "cacheControl": "public, max-age=31536000, immutable"
+    },
+    {
+      "path": "/_mcp-assets/_next/static/chunks/webpack-30d253e0a2626ce8.js",
+      "status": 200,
+      "cacheControl": "public, max-age=31536000, immutable"
+    },
+    {
+      "path": "/_mcp-assets/_next/static/css/61014a5dcc1eb472.css",
+      "status": 200,
+      "cacheControl": "public, max-age=31536000, immutable"
+    }
+  ]
+}

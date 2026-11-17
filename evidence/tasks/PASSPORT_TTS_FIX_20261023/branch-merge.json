@@ -1,0 +1,18 @@
+{
+  "branch": "codex/passport-recovery-20261023",
+  "worktree": "/tmp/growdesk-passport-recovery-20261023",
+  "mergeMode": "fast-forward",
+  "before": "99105020eab8e786c2627ec921bad3ee2e6ccf8e",
+  "after": "516371a5959e11db865969cd0b2f9aa42be9bfa2",
+  "mergedRef": "origin/main",
+  "rootDirtyWorktreePreserved": true,
+  "pushed": false,
+  "productionApiDeployed": false,
+  "checks": {
+    "exitCode": 0,
+    "passed": 18,
+    "skipped": 0,
+    "failed": []
+  },
+  "recordedAtUtc": "2026-10-23T04:11:28.956293+00:00"
+}

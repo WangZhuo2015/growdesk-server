@@ -1,0 +1,129 @@
+{
+  "task": "PASSPORT_TTS_FIX_20261023",
+  "source_status": "IMPLEMENTED_NOT_REVIEWED",
+  "deployment_status": "NOT_DEPLOYED",
+  "candidate": "/tmp/growdesk-passport-hotfix-0dwon0h6",
+  "source_gate": {
+    "status": "PASS",
+    "release_manifest": {
+      "path": "/home/ubuntu/growdesk/push-releases/readable-notification-copy-20261007/server/bundle-manifest.json",
+      "sha256": "4376f7767acfae2c1c9979d52b0d3a5d6cf6dd8c750beb64bc6be4c1adfeca16",
+      "revision": "ba7abcfb0ffe7253b8bff9322c15ab620a5743a8"
+    },
+    "positive_gate_receipt": {
+      "path": "github-source-recovery-20261023.md",
+      "sha256": "6c3a37b886f8de28bea59a4ddfe43a5f1a2c7467548d52745b9733e6fddcaf8f",
+      "fields": {
+        "public_source_inputs": 200,
+        "matches": 200,
+        "missing": 0,
+        "mismatches": 0,
+        "expected_notification_sources_sha256": {
+          "internal/backend/family_notification_content.go": "5827e4dd05cef86c106ac6264dd1d4d6a2b443ca0bf6fa20d07e72cc923de32c",
+          "internal/backend/family_notification_content_test.go": "bca77ba27917e0f5be438a04afb027556c60bf11ec02a3e52f73af65a0c321b5"
+        }
+      }
+    },
+    "source_baseline_receipt": {
+      "path": "source-baseline.json",
+      "sha256": "14dcbb3dc05db30a5708ddeb6508dadf625826e343986d85281f44a349ddb145"
+    },
+    "overlay_manifest_receipt": {
+      "path": "overlay-manifest.json",
+      "sha256": "138b98ad3ef360aea9ca9e35b691b3ec2efadb486049c607b7b57d155c0b9064"
+    },
+    "candidate_tree_audit": {
+      "baseline_inputs": 200,
+      "hash_checked_overlays": 12,
+      "overlays_replacing_baseline_files": 5,
+      "overlay_additions": 7,
+      "expected_union_files": 207,
+      "actual_files": 207,
+      "exact_union": true,
+      "extra_paths": 0,
+      "symlinks": 0,
+      "hash_mismatches": 0
+    }
+  },
+  "build": {
+    "status": "PASS",
+    "go_version": "go1.27.0 linux/arm64",
+    "network_mode": "offline; GOTOOLCHAIN=local, GOPROXY=off, GOSUMDB=off",
+    "command": "go build -o /tmp/growdesk-passport-hotfix-0dwon0h6-build/growdesk-api ./cmd/growdesk-api",
+    "binary": "/tmp/growdesk-passport-hotfix-0dwon0h6-build/growdesk-api",
+    "binary_sha256": "bf1684a189afba2dbb0fe2fbc418e144a7c6a2f154805210ac0f54658daca68e",
+    "target": "linux/arm64",
+    "deployed": false
+  },
+  "validation": {
+    "full_go_test_all": {
+      "status": "PASS_WITH_RECORDED_SKIPS",
+      "pass_events": 444,
+      "skip_events": 17,
+      "fail_events": 0,
+      "log_path": "go-candidate-full-tests.jsonl",
+      "log_sha256": "94a0b39f1229732104dc37223e7feb8427357a53afeb0ffe722c7dd939916d2a",
+      "direct_passport_database_suites_skipped_in_this_run": 4,
+      "other_voice_database_suites_not_rerun": 6,
+      "opt_in_local_tts_skips_in_full_run": 7
+    },
+    "connection_request_id_and_stream_race": {
+      "status": "PASS",
+      "pass_events": 28,
+      "skip_events": 0,
+      "fail_events": 0,
+      "top_level_tests": 13,
+      "receipt_path": "go-final-connection-review-tests.jsonl",
+      "receipt_sha256": "6312008aca7c3d9d5830ad7a3ef062bf18d50b823b462302df7fd9167d5cc34a"
+    },
+    "owned_passport_postgres_integration": {
+      "status": "PASS",
+      "top_level_suites": 4,
+      "subtests": 25,
+      "pass_events": 29,
+      "skip_events": 0,
+      "fail_events": 0,
+      "database": "owned PostgreSQL 18, unique test_ role/database, owner-matched non-superuser, loopback non-default port",
+      "redis": "owned Redis 8 on loopback",
+      "migrations": {
+        "prisma": 25,
+        "native": 4
+      },
+      "external_provider_calls": false,
+      "receipt_path": "passport-owned-pg-integration.json",
+      "receipt_sha256": "70c4fda40f6346f031f695caa3a0337323ba36918714ff3eb3a509f76336a23b"
+    },
+    "previous_local_tts_acceptance": {
+      "status": "PASS",
+      "sherpa_ffmpeg_and_cancellation_tests": {
+        "receipt_path": "installed-offline-tts-acceptance.jsonl",
+        "sha256": "30213eac689aedf6a2f472fb22878716d2e0802103a354e0ba2b722ecb460b3e",
+        "pass_events": 2
+      },
+      "installed_pipeline_stage_diagnostics": {
+        "receipt_path": "installed-stage-observation.jsonl",
+        "sha256": "b3e1ffc56f360065f2a357d500fa05cf21d9da1b5357a36c336f9d690b7ee1e2",
+        "pass_events": 1
+      }
+    }
+  },
+  "independent_review": {
+    "status": "PASS",
+    "p1_findings": 0,
+    "p2_findings": 0,
+    "receipt_path": "verified-candidate-independent-review-20261023.md",
+    "receipt_sha256": "a9d7ff12c9f0ae9cf8760d87f2448d423c4c82e3a05c410c369564c3dbcfe5ec",
+    "reviewed_scope": "12 Passport connection, request ID, diagnostics, local TTS and renderer overlays; exact source gate and test evidence"
+  },
+  "integration_runner": {
+    "path": "scripts/passport-verified-candidate-integration.py",
+    "sha256": "97d7ec54b50f57b50cc5b73bc5dd6b9c96de5e9c40e580d81141632ac634ccf2"
+  },
+  "safety_boundary": {
+    "production_database_or_api_used": false,
+    "production_secrets_or_environment_read": false,
+    "external_paid_provider_called": false,
+    "main_api_replaced_or_restarted": false,
+    "go_candidate_installed": false
+  }
+}

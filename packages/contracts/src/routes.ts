@@ -194,15 +194,18 @@ import {
 } from "./knowledge.js";
 import { AppConfigResponseSchema } from "./appConfig.js";
 import {
-  OAuthServerMetadataSchema,
   OAuthProtectedResourceMetadataSchema,
-  OAuthTokenRequestSchema,
-  OAuthTokenResponseSchema,
-  OAuthRevokeTokenRequestSchema,
   OAuthRevokeTokenResponseSchema,
   McpRpcRequestSchema,
   McpRpcResponseSchema,
 } from "./mcp.js";
+import {
+  McpOAuthServerMetadataSchema,
+  McpOAuthTokenRequestSchema,
+  McpOAuthTokenResponseSchema,
+  McpOAuthRevokeRequestSchema,
+  McpOAuthProtocolErrorSchema,
+} from "./mcp-oauth.js";
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -1713,7 +1716,7 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
     summary: "OAuth 2.1 authorization server discovery metadata (RFC8414)",
     tags: ["OAuth"],
     implementationStatus: "PLANNED_SH08",
-    responses: { 200: OAuthServerMetadataSchema },
+    responses: { 200: McpOAuthServerMetadataSchema },
   },
   {
     method: "GET",
@@ -1740,8 +1743,8 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
     summary: "Exchange authorization code or refresh token for MCP bearer token",
     tags: ["OAuth"],
     implementationStatus: "PLANNED_SH08",
-    body: OAuthTokenRequestSchema,
-    responses: { 200: OAuthTokenResponseSchema, 400: ApiErrorRef, 401: ApiErrorRef },
+    body: McpOAuthTokenRequestSchema,
+    responses: { 200: McpOAuthTokenResponseSchema, 400: McpOAuthProtocolErrorSchema, 401: McpOAuthProtocolErrorSchema },
   },
   {
     method: "POST",
@@ -1750,7 +1753,7 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
     summary: "Revoke MCP OAuth access or refresh token",
     tags: ["OAuth"],
     implementationStatus: "PLANNED_SH08",
-    body: OAuthRevokeTokenRequestSchema,
+    body: McpOAuthRevokeRequestSchema,
     responses: { 200: OAuthRevokeTokenResponseSchema, 400: ApiErrorRef },
   },
   {

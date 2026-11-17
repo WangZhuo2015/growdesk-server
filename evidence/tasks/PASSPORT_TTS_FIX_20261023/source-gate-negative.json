@@ -1,0 +1,19 @@
+{
+  "check": "PASS: incomplete source rejected before creating candidate",
+  "expectedExitCode": 1,
+  "actualExitCode": 1,
+  "result": {
+    "staged": false,
+    "expectedRuntimeRevision": "ba7abcfb0ffe7253b8bff9322c15ab620a5743a8",
+    "failures": [
+      {
+        "path": "internal/backend/family_notification_content.go",
+        "issue": "production source hash mismatch"
+      },
+      {
+        "path": "internal/backend/family_notification_content_test.go",
+        "issue": "production source hash mismatch"
+      }
+    ]
+  }
+}

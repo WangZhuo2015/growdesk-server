@@ -1,0 +1,25 @@
+{
+  "status": "APPLIED",
+  "phase": "verified",
+  "release": "/home/ubuntu/growdesk/food-ui-releases/20261102-446806a7fd98",
+  "manifestSha256": "446806a7fd9887650707a0807b4f20922daf66a002e460ae69e63f2d68afc2f9",
+  "webBuildId": "nbk8JMn68x8262iijWDwM",
+  "webMainPid": 2267480,
+  "protectedPidsBeforeApply": {
+    "growdesk-api.service": 3208244,
+    "growdesk-daily-summary-worker.service": 3208386,
+    "growdesk-mcp-api.service": 224009,
+    "growdesk-mcp-web.service": 224010,
+    "growdesk-tts-warm-worker.service": 1238,
+    "growdesk-voice-control.service": 3948443
+  },
+  "protectedPidsAfterApply": {
+    "growdesk-api.service": 3208244,
+    "growdesk-daily-summary-worker.service": 3208386,
+    "growdesk-mcp-api.service": 224009,
+    "growdesk-mcp-web.service": 224010,
+    "growdesk-tts-warm-worker.service": 1238,
+    "growdesk-voice-control.service": 3948443
+  },
+  "appliedAtUtc": 1793611619
+}

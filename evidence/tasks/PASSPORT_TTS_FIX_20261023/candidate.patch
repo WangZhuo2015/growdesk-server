@@ -1,0 +1,1757 @@
+diff --git a/internal/backend/passport_connection.go b/internal/backend/passport_connection.go
+new file mode 100644
+--- /dev/null
++++ b/internal/backend/passport_connection.go
+@@ -0,0 +1,368 @@
++package backend
++
++import (
++	"context"
++	"crypto/rand"
++	"encoding/hex"
++	"strings"
++	"sync"
++	"time"
++
++	"github.com/gorilla/websocket"
++)
++
++const (
++	passportConnectionPingInterval = 20 * time.Second
++	// Several ping intervals are allowed so active older clients have time to
++	// answer. Ordinary incoming frames refresh the same deadline.
++	passportConnectionReadTimeout  = 2 * time.Minute
++	passportConnectionWriteTimeout = 5 * time.Second
++)
++
++type passportConnectionContextKey struct{}
++type passportRequestDiagnosticsContextKey struct{}
++
++type passportRequestDiagnostics struct {
++	requestID      string
++	proxyRequestID string
++}
++
++func withPassportConnectionID(ctx context.Context, connectionID string) context.Context {
++	if ctx == nil {
++		ctx = context.Background()
++	}
++	return context.WithValue(ctx, passportConnectionContextKey{}, connectionID)
++}
++
++// passportConnectionID returns a non-PII connection identifier, or an empty
++// string for legacy callers that do not carry a Passport connection context.
++func passportConnectionID(ctx context.Context) string {
++	if ctx == nil {
++		return ""
++	}
++	connectionID, _ := ctx.Value(passportConnectionContextKey{}).(string)
++	return connectionID
++}
++
++func withPassportRequestDiagnostics(ctx context.Context, requestID, proxyRequestID string) context.Context {
++	if ctx == nil {
++		ctx = context.Background()
++	}
++	if !validPassportProxyRequestID(proxyRequestID) {
++		proxyRequestID = ""
++	} else {
++		proxyRequestID = strings.ToLower(proxyRequestID)
++	}
++	return context.WithValue(ctx, passportRequestDiagnosticsContextKey{}, passportRequestDiagnostics{
++		requestID:      requestID,
++		proxyRequestID: proxyRequestID,
++	})
++}
++
++func passportRequestDiagnosticAttrs(ctx context.Context) []any {
++	if ctx == nil {
++		return nil
++	}
++	diagnostics, ok := ctx.Value(passportRequestDiagnosticsContextKey{}).(passportRequestDiagnostics)
++	if !ok {
++		return nil
++	}
++	attrs := make([]any, 0, 4)
++	if diagnostics.requestID != "" {
++		attrs = append(attrs, "requestId", diagnostics.requestID)
++	}
++	if diagnostics.proxyRequestID != "" {
++		attrs = append(attrs, "proxyRequestId", diagnostics.proxyRequestID)
++	}
++	return attrs
++}
++
++func validPassportProxyRequestID(value string) bool {
++	if len(value) != 32 {
++		return false
++	}
++	for _, char := range value {
++		if !((char >= '0' && char <= '9') || (char >= 'a' && char <= 'f') || (char >= 'A' && char <= 'F')) {
++			return false
++		}
++	}
++	return true
++}
++
++func newPassportConnectionID() (string, error) {
++	var raw [16]byte
++	if _, err := rand.Read(raw[:]); err != nil {
++		return "", err
++	}
++	return hex.EncodeToString(raw[:]), nil
++}
++
++type passportConnectionSnapshot struct {
++	openedAt    time.Time
++	closedAt    time.Time
++	lastRXAt    time.Time
++	lastTXAt    time.Time
++	closeCode   int
++	closeReason string
++}
++
++func passportDiagnosticTime(value time.Time) string {
++	if value.IsZero() {
++		return ""
++	}
++	return value.UTC().Format(time.RFC3339Nano)
++}
++
++type passportConnectionSession struct {
++	conn        *websocket.Conn
++	ctx         context.Context
++	cancel      context.CancelFunc
++	writer      *passportConnectionWriter
++	openedAt    time.Time
++	closedCh    chan struct{}
++	readTimeout time.Duration
++
++	closeOnce sync.Once
++	mu        sync.Mutex
++	closedAt  time.Time
++	lastRXAt  time.Time
++	lastTXAt  time.Time
++	closeCode int
++	reason    string
++}
++
++func newPassportConnectionSession(parent context.Context, conn *websocket.Conn, expiresAt time.Time) *passportConnectionSession {
++	if parent == nil {
++		parent = context.Background()
++	}
++	ctx, cancel := context.WithCancel(parent)
++	session := &passportConnectionSession{
++		conn:        conn,
++		ctx:         ctx,
++		cancel:      cancel,
++		openedAt:    time.Now(),
++		closedCh:    make(chan struct{}),
++		readTimeout: passportConnectionReadTimeout,
++	}
++	session.writer = &passportConnectionWriter{
++		conn:      conn,
++		noteTX:    session.noteTX,
++		onFailure: session.writeFailed,
++	}
++	if !expiresAt.IsZero() {
++		go func() {
++			delay := time.Until(expiresAt)
++			if delay < 0 {
++				delay = 0
++			}
++			timer := time.NewTimer(delay)
++			defer timer.Stop()
++			select {
++			case <-session.ctx.Done():
++				return
++			case <-timer.C:
++				session.terminate(websocket.ClosePolicyViolation, "token_expired", "token_expired")
++			}
++		}()
++	}
++	go func() {
++		select {
++		case <-session.closedCh:
++			return
++		case <-parent.Done():
++			session.terminate(websocket.CloseGoingAway, "context_ended", "context_ended")
++		}
++	}()
++	return session
++}
++
++func (session *passportConnectionSession) startPing(interval time.Duration, readTimeouts ...time.Duration) error {
++	if interval <= 0 {
++		interval = passportConnectionPingInterval
++	}
++	if len(readTimeouts) > 0 && readTimeouts[0] > 0 {
++		session.readTimeout = readTimeouts[0]
++	}
++	if err := session.conn.SetReadDeadline(time.Now().Add(session.readTimeout)); err != nil {
++		session.terminate(websocket.CloseInternalServerErr, "server_error", "server_error")
++		return err
++	}
++	session.conn.SetPongHandler(func(string) error {
++		return session.noteRX()
++	})
++	session.conn.SetPingHandler(func(payload string) error {
++		if err := session.noteRX(); err != nil {
++			return err
++		}
++		return session.writer.writeControl(websocket.PongMessage, []byte(payload), "pong_write_failed", true)
++	})
++	session.conn.SetCloseHandler(func(code int, _ string) error {
++		if err := session.noteRX(); err != nil {
++			return err
++		}
++		return session.writer.writeControl(websocket.CloseMessage,
++			websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), "close_reply_failed", true)
++	})
++	go session.pingLoop(interval)
++	return nil
++}
++
++func (session *passportConnectionSession) pingLoop(interval time.Duration) {
++	ticker := time.NewTicker(interval)
++	defer ticker.Stop()
++	for {
++		select {
++		case <-session.ctx.Done():
++			return
++		case <-ticker.C:
++			if err := session.writer.writeControl(websocket.PingMessage, nil, "ping_write_failed", true); err != nil {
++				return
++			}
++		}
++	}
++}
++
++func (session *passportConnectionSession) sendJSON(value any) error {
++	return session.writer.writeJSON(value)
++}
++
++func (session *passportConnectionSession) sendBinary(value []byte) error {
++	return session.writer.writeMessage(websocket.BinaryMessage, value, "write_failed")
++}
++
++func (session *passportConnectionSession) noteRX() error {
++	session.mu.Lock()
++	session.lastRXAt = time.Now()
++	session.mu.Unlock()
++	return session.conn.SetReadDeadline(time.Now().Add(session.readTimeout))
++}
++
++func (session *passportConnectionSession) noteTX() {
++	session.mu.Lock()
++	session.lastTXAt = time.Now()
++	session.mu.Unlock()
++}
++
++func (session *passportConnectionSession) writeFailed(reason string) {
++	session.terminate(websocket.CloseInternalServerErr, reason, reason)
++}
++
++func (session *passportConnectionSession) terminate(code int, closeText, reason string) {
++	session.closeOnce.Do(func() {
++		session.setClosed(code, reason)
++		session.cancel()
++		_ = session.writer.writeClose(code, closeText)
++		_ = session.conn.Close()
++	})
++}
++
++// finish handles a peer close or a read failure. The default Gorilla close
++// handler is replaced above, so a received close has already been answered.
++func (session *passportConnectionSession) finish(code int, reason string) {
++	session.closeOnce.Do(func() {
++		session.setClosed(code, reason)
++		session.cancel()
++		_ = session.conn.Close()
++	})
++}
++
++func (session *passportConnectionSession) closeIfOpen() {
++	session.terminate(websocket.CloseInternalServerErr, "server_error", "server_error")
++}
++
++func (session *passportConnectionSession) setClosed(code int, reason string) {
++	session.mu.Lock()
++	session.closeCode = code
++	session.reason = safePassportConnectionReason(reason)
++	session.closedAt = time.Now()
++	session.mu.Unlock()
++	close(session.closedCh)
++}
++
++func (session *passportConnectionSession) closeReason() string {
++	session.mu.Lock()
++	defer session.mu.Unlock()
++	return session.reason
++}
++
++func (session *passportConnectionSession) snapshot() passportConnectionSnapshot {
++	session.mu.Lock()
++	defer session.mu.Unlock()
++	return passportConnectionSnapshot{
++		openedAt:    session.openedAt,
++		closedAt:    session.closedAt,
++		lastRXAt:    session.lastRXAt,
++		lastTXAt:    session.lastTXAt,
++		closeCode:   session.closeCode,
++		closeReason: session.reason,
++	}
++}
++
++func safePassportConnectionReason(reason string) string {
++	switch reason {
++	case "token_expired", "context_ended", "peer_normal_close", "peer_going_away",
++		"peer_close", "read_timeout", "read_limit", "read_error", "connection_reset",
++		"connection_aborted", "broken_pipe", "closed", "websocket_protocol",
++		"write_failed", "ping_write_failed", "pong_write_failed", "close_reply_failed",
++		"server_error":
++		return reason
++	default:
++		return "read_error"
++	}
++}
++
++type passportConnectionWriter struct {
++	conn      *websocket.Conn
++	mu        sync.Mutex
++	noteTX    func()
++	onFailure func(string)
++}
++
++func (writer *passportConnectionWriter) writeJSON(value any) error {
++	writer.mu.Lock()
++	err := writer.conn.SetWriteDeadline(time.Now().Add(passportConnectionWriteTimeout))
++	if err == nil {
++		err = writer.conn.WriteJSON(value)
++	}
++	writer.mu.Unlock()
++	if err != nil {
++		writer.onFailure("write_failed")
++		return err
++	}
++	writer.noteTX()
++	return nil
++}
++
++func (writer *passportConnectionWriter) writeMessage(messageType int, payload []byte, failureReason string) error {
++	writer.mu.Lock()
++	err := writer.conn.SetWriteDeadline(time.Now().Add(passportConnectionWriteTimeout))
++	if err == nil {
++		err = writer.conn.WriteMessage(messageType, payload)
++	}
++	writer.mu.Unlock()
++	if err != nil {
++		writer.onFailure(failureReason)
++		return err
++	}
++	writer.noteTX()
++	return nil
++}
++
++func (writer *passportConnectionWriter) writeControl(messageType int, payload []byte, failureReason string, notify bool) error {
++	writer.mu.Lock()
++	deadline := time.Now().Add(passportConnectionWriteTimeout)
++	err := writer.conn.WriteControl(messageType, payload, deadline)
++	writer.mu.Unlock()
++	if err != nil {
++		if notify {
++			writer.onFailure(failureReason)
++		}
++		return err
++	}
++	writer.noteTX()
++	return nil
++}
++
++func (writer *passportConnectionWriter) writeClose(code int, reason string) error {
++	return writer.writeControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), "", false)
++}
+diff --git a/internal/backend/passport_connection_test.go b/internal/backend/passport_connection_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/backend/passport_connection_test.go
+@@ -0,0 +1,391 @@
++package backend
++
++import (
++	"context"
++	"encoding/hex"
++	"errors"
++	"log/slog"
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/gorilla/websocket"
++)
++
++type passportConnectionTestHarness struct {
++	server       *httptest.Server
++	ready        chan *passportConnectionSession
++	readErrors   chan error
++	writeTrigger chan struct{}
++	writeResults chan error
++}
++
++func newPassportConnectionTestHarness(t *testing.T, parent context.Context, expiresAt time.Time, pingInterval time.Duration, readMessages bool, readTimeouts ...time.Duration) *passportConnectionTestHarness {
++	t.Helper()
++	harness := &passportConnectionTestHarness{
++		ready:        make(chan *passportConnectionSession, 1),
++		readErrors:   make(chan error, 1),
++		writeTrigger: make(chan struct{}, 1),
++		writeResults: make(chan error, 1),
++	}
++	if parent == nil {
++		parent = context.Background()
++	}
++	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
++	harness.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
++		conn, err := upgrader.Upgrade(w, r, nil)
++		if err != nil {
++			return
++		}
++		ctx := withPassportConnectionID(parent, "test-passport-connection-0123456789abcdef")
++		session := newPassportConnectionSession(ctx, conn, expiresAt)
++		if err := session.startPing(pingInterval, readTimeouts...); err != nil {
++			harness.readErrors <- err
++			return
++		}
++		harness.ready <- session
++		if !readMessages {
++			<-harness.writeTrigger
++			harness.writeResults <- session.sendJSON(Object{"type": "test"})
++			<-session.ctx.Done()
++			return
++		}
++		for {
++			_, _, err := conn.ReadMessage()
++			if err != nil {
++				if session.closeReason() == "" {
++					reason, code := passportWebSocketCloseInfo(err)
++					if reason == "peer_normal_close" || reason == "peer_going_away" || reason == "peer_close" {
++						session.finish(code, reason)
++					} else {
++						session.terminate(websocket.CloseGoingAway, reason, reason)
++					}
++				}
++				harness.readErrors <- err
++				return
++			}
++			if err := session.noteRX(); err != nil {
++				session.terminate(websocket.CloseGoingAway, "read_error", "read_error")
++				harness.readErrors <- err
++				return
++			}
++		}
++	}))
++	t.Cleanup(harness.server.Close)
++	return harness
++}
++
++func (harness *passportConnectionTestHarness) dial(t *testing.T) *websocket.Conn {
++	t.Helper()
++	url := "ws" + strings.TrimPrefix(harness.server.URL, "http")
++	conn, _, err := websocket.DefaultDialer.Dial(url, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	t.Cleanup(func() { _ = conn.Close() })
++	return conn
++}
++
++func TestPassportConnectionTokenExpirySendsClassifiableClose(t *testing.T) {
++	expiresAt := time.Now().Add(600 * time.Millisecond)
++	harness := newPassportConnectionTestHarness(t, context.Background(), expiresAt, 10*time.Second, true)
++	client := harness.dial(t)
++	session := <-harness.ready
++	if err := client.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
++		t.Fatal(err)
++	}
++	for range 5 {
++		time.Sleep(100 * time.Millisecond)
++		if err := client.WriteMessage(websocket.TextMessage, []byte(`{"type":"activity"}`)); err != nil {
++			t.Fatalf("could not send ordinary activity before token expiry: %v", err)
++		}
++	}
++	_, _, err := client.ReadMessage()
++	var closeErr *websocket.CloseError
++	if !errors.As(err, &closeErr) {
++		t.Fatalf("expected a WebSocket close frame, got %v", err)
++	}
++	if closeErr.Code != websocket.ClosePolicyViolation || closeErr.Text != "token_expired" {
++		t.Fatalf("unexpected token-expiry close: code=%d reason=%q", closeErr.Code, closeErr.Text)
++	}
++	diagnostic := classifyStreamInterruption(err, true)
++	if diagnostic.websocketCloseReason != "peer_close" || diagnostic.websocketCloseCode != websocket.ClosePolicyViolation {
++		t.Fatalf("peer close was incorrectly attributed to a local expiry: %#v", diagnostic)
++	}
++	deadline := time.Now().Add(time.Second)
++	snapshot := session.snapshot()
++	for snapshot.lastTXAt.IsZero() && time.Now().Before(deadline) {
++		time.Sleep(time.Millisecond)
++		snapshot = session.snapshot()
++	}
++	if snapshot.closeReason != "token_expired" || snapshot.closedAt.IsZero() || snapshot.closedAt.Before(snapshot.openedAt) || snapshot.lastTXAt.IsZero() {
++		t.Fatalf("token expiry lifecycle was not recorded: %#v", snapshot)
++	}
++	if snapshot.closedAt.Sub(expiresAt) > 300*time.Millisecond {
++		t.Fatalf("ordinary activity extended the authenticated token lifetime: close=%s expires=%s", snapshot.closedAt, expiresAt)
++	}
++}
++
++func TestPassportConnectionPeerCannotForgeLocalTokenExpiry(t *testing.T) {
++	harness := newPassportConnectionTestHarness(t, context.Background(), time.Now().Add(time.Minute), time.Hour, true)
++	client := harness.dial(t)
++	session := <-harness.ready
++	if err := client.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.ClosePolicyViolation, "token_expired"), time.Now().Add(time.Second)); err != nil {
++		t.Fatal(err)
++	}
++	select {
++	case err := <-harness.readErrors:
++		diagnostic := classifyStreamInterruption(err, true)
++		if diagnostic.websocketCloseReason != "peer_close" || diagnostic.websocketCloseCode != websocket.ClosePolicyViolation {
++			t.Fatalf("peer forged token-expiry stream diagnostic: %#v", diagnostic)
++		}
++	case <-time.After(2 * time.Second):
++		t.Fatal("peer close was not processed")
++	}
++	if snapshot := session.snapshot(); snapshot.closeReason != "peer_close" || snapshot.closeCode != websocket.ClosePolicyViolation {
++		t.Fatalf("peer forged local lifecycle cause: %#v", snapshot)
++	}
++}
++
++func TestPassportConnectionTokenExpiryCancelsBeforeWaitingForWriter(t *testing.T) {
++	expiresAt := time.Now().Add(200 * time.Millisecond)
++	harness := newPassportConnectionTestHarness(t, context.Background(), expiresAt, time.Hour, true)
++	client := harness.dial(t)
++	session := <-harness.ready
++
++	session.writer.mu.Lock()
++	writerLocked := true
++	defer func() {
++		if writerLocked {
++			session.writer.mu.Unlock()
++		}
++	}()
++	select {
++	case <-session.ctx.Done():
++	case <-time.After(2 * time.Second):
++		t.Fatal("token expiry did not cancel the session while the writer lock was held")
++	}
++	if reason := session.closeReason(); reason != "token_expired" {
++		t.Fatalf("close reason = %q while waiting for writer lock, want token_expired", reason)
++	}
++
++	session.writer.mu.Unlock()
++	writerLocked = false
++	if err := client.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
++		t.Fatal(err)
++	}
++	_, _, err := client.ReadMessage()
++	var closeErr *websocket.CloseError
++	if !errors.As(err, &closeErr) || closeErr.Code != websocket.ClosePolicyViolation || closeErr.Text != "token_expired" {
++		t.Fatalf("expected token-expiry close after writer unlock, got %#v (%v)", closeErr, err)
++	}
++}
++
++func TestPassportConnectionServerContextSendsCloseBeforeClosing(t *testing.T) {
++	parent, cancel := context.WithCancel(context.Background())
++	harness := newPassportConnectionTestHarness(t, parent, time.Now().Add(time.Hour), time.Hour, true)
++	client := harness.dial(t)
++	<-harness.ready
++	if err := client.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
++		t.Fatal(err)
++	}
++	cancel()
++	_, _, err := client.ReadMessage()
++	var closeErr *websocket.CloseError
++	if !errors.As(err, &closeErr) || closeErr.Code != websocket.CloseGoingAway || closeErr.Text != "context_ended" {
++		t.Fatalf("expected server context close frame, got %#v (%v)", closeErr, err)
++	}
++}
++
++func TestPassportConnectionPingPongRefreshesReadActivity(t *testing.T) {
++	harness := newPassportConnectionTestHarness(t, context.Background(), time.Now().Add(time.Minute), 15*time.Millisecond, true)
++	client := harness.dial(t)
++	session := <-harness.ready
++	pings := make(chan struct{}, 4)
++	client.SetPingHandler(func(payload string) error {
++		select {
++		case pings <- struct{}{}:
++		default:
++		}
++		return client.WriteControl(websocket.PongMessage, []byte(payload), time.Now().Add(time.Second))
++	})
++	readDone := make(chan error, 1)
++	go func() {
++		for {
++			if _, _, err := client.ReadMessage(); err != nil {
++				readDone <- err
++				return
++			}
++		}
++	}()
++	for range 2 {
++		select {
++		case <-pings:
++		case err := <-readDone:
++			t.Fatalf("connection ended before receiving ping: %v", err)
++		case <-time.After(time.Second):
++			t.Fatal("server did not send a bounded protocol ping")
++		}
++	}
++	deadline := time.Now().Add(time.Second)
++	for session.snapshot().lastRXAt.IsZero() && time.Now().Before(deadline) {
++		time.Sleep(time.Millisecond)
++	}
++	if session.snapshot().lastRXAt.IsZero() {
++		t.Fatal("server did not record the matching Pong as received activity")
++	}
++	deadline = time.Now().Add(time.Second)
++	for session.snapshot().lastTXAt.IsZero() && time.Now().Before(deadline) {
++		time.Sleep(time.Millisecond)
++	}
++	if session.snapshot().lastTXAt.IsZero() {
++		t.Fatal("server did not record protocol pings as transmitted activity")
++	}
++	_ = client.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
++}
++
++func TestPassportConnectionOrdinaryMessagesRefreshReadDeadline(t *testing.T) {
++	const readTimeout = 400 * time.Millisecond
++	harness := newPassportConnectionTestHarness(t, context.Background(), time.Now().Add(time.Minute), time.Hour, true, readTimeout)
++	client := harness.dial(t)
++	session := <-harness.ready
++	previousRX := time.Time{}
++	for range 4 {
++		time.Sleep(150 * time.Millisecond)
++		if err := client.WriteMessage(websocket.TextMessage, []byte(`{"type":"activity"}`)); err != nil {
++			t.Fatalf("connection ended despite periodic ordinary messages: %v", err)
++		}
++		deadline := time.Now().Add(time.Second)
++		for !session.snapshot().lastRXAt.After(previousRX) && time.Now().Before(deadline) {
++			time.Sleep(time.Millisecond)
++		}
++		currentRX := session.snapshot().lastRXAt
++		if !currentRX.After(previousRX) {
++			t.Fatal("ordinary message was not recorded as received activity")
++		}
++		previousRX = currentRX
++	}
++	_ = client.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseNormalClosure, ""), time.Now().Add(time.Second))
++}
++
++func TestPassportConnectionReadErrorReleasesSession(t *testing.T) {
++	harness := newPassportConnectionTestHarness(t, context.Background(), time.Now().Add(time.Minute), time.Hour, true)
++	client := harness.dial(t)
++	session := <-harness.ready
++	if err := client.UnderlyingConn().Close(); err != nil {
++		t.Fatal(err)
++	}
++	select {
++	case <-session.ctx.Done():
++	case <-time.After(time.Second):
++		t.Fatal("read failure did not release the connection context")
++	}
++	if session.closeReason() == "" {
++		t.Fatal("read failure did not record a bounded close reason")
++	}
++	select {
++	case err := <-harness.readErrors:
++		if err == nil {
++			t.Fatal("expected a read error after abrupt peer close")
++		}
++	case <-time.After(time.Second):
++		t.Fatal("server did not observe the peer read failure")
++	}
++}
++
++func TestPassportConnectionSendErrorReleasesSession(t *testing.T) {
++	harness := newPassportConnectionTestHarness(t, context.Background(), time.Now().Add(time.Minute), time.Hour, false)
++	_ = harness.dial(t)
++	session := <-harness.ready
++	if err := session.conn.UnderlyingConn().Close(); err != nil {
++		t.Fatal(err)
++	}
++	harness.writeTrigger <- struct{}{}
++	select {
++	case err := <-harness.writeResults:
++		if err == nil {
++			t.Fatal("expected a send error after peer transport close")
++		}
++	case <-time.After(time.Second):
++		t.Fatal("server did not return from the failed write")
++	}
++	select {
++	case <-session.ctx.Done():
++	case <-time.After(time.Second):
++		t.Fatal("send failure did not cancel and close the connection")
++	}
++	if session.closeReason() != "write_failed" {
++		t.Fatalf("send failure reason = %q, want write_failed", session.closeReason())
++	}
++}
++
++func TestPassportConnectionIDCorrelatesVoiceLogsWithoutPII(t *testing.T) {
++	const connectionID = "test-passport-connection-0123456789abcdef"
++	const transcript = "test_private_transcript"
++	const reply = "test_private_reply"
++	const token = "test_private_token"
++	var output strings.Builder
++	server := &Server{Log: slog.New(slog.NewJSONHandler(&output, nil))}
++	ctx := withPassportConnectionID(context.Background(), connectionID)
++	if got := passportConnectionID(ctx); got != connectionID {
++		t.Fatalf("connection ID = %q, want %q", got, connectionID)
++	}
++	if got := passportConnectionID(context.Background()); got != "" {
++		t.Fatalf("legacy context unexpectedly has connection ID %q", got)
++	}
++	server.logPassportVoiceEvent(Object{"type": "asr.final", "text": transcript}, ctx)
++	server.logPassportSpeechOutcome(&passportSpeechDiagnostic{
++		phase: "complete", code: "", provider: "fixture", started: time.Now(),
++	}, ctx)
++	logged := output.String()
++	if !strings.Contains(logged, connectionID) || strings.Count(logged, connectionID) != 2 {
++		t.Fatalf("voice and speech logs were not correlated: %s", logged)
++	}
++	for _, secret := range []string{transcript, reply, token} {
++		if strings.Contains(logged, secret) {
++			t.Fatalf("diagnostic leaked private value %q: %s", secret, logged)
++		}
++	}
++}
++
++func TestNewPassportConnectionIDIsRandomNonPIIHex(t *testing.T) {
++	first, err := newPassportConnectionID()
++	if err != nil {
++		t.Fatal("connection ID generation failed")
++	}
++	second, err := newPassportConnectionID()
++	if err != nil {
++		t.Fatal("connection ID generation failed")
++	}
++	if len(first) != 32 || first == second {
++		t.Fatalf("connection IDs are not fresh 128-bit identifiers: %q %q", first, second)
++	}
++	if _, err := hex.DecodeString(first); err != nil {
++		t.Fatalf("connection ID is not hex encoded: %q", first)
++	}
++}
++
++func TestPassportRequestDiagnosticsAcceptOnlyHexProxyRequestID(t *testing.T) {
++	const serverRequestID = "internal-request-id"
++	const proxyRequestID = "A1b2C3d4E5f60718293A4b5c6D7e8F90"
++	ctx := withPassportRequestDiagnostics(context.Background(), serverRequestID, proxyRequestID)
++	attrs := passportRequestDiagnosticAttrs(ctx)
++	if len(attrs) != 4 || attrs[0] != "requestId" || attrs[1] != serverRequestID || attrs[2] != "proxyRequestId" || attrs[3] != strings.ToLower(proxyRequestID) {
++		t.Fatalf("unexpected validated request diagnostic attributes: %#v", attrs)
++	}
++
++	for _, invalid := range []string{
++		"short",
++		"0123456789abcdef0123456789abcdeg",
++		"0123456789abcdef0123456789abcdef\nforged=true",
++		"Bearer test_private_token",
++	} {
++		invalidCtx := withPassportRequestDiagnostics(context.Background(), serverRequestID, invalid)
++		invalidAttrs := passportRequestDiagnosticAttrs(invalidCtx)
++		if len(invalidAttrs) != 2 || invalidAttrs[0] != "requestId" || invalidAttrs[1] != serverRequestID {
++			t.Fatalf("untrusted proxy request ID was retained in attributes: %#v", invalidAttrs)
++		}
++	}
++}
+diff --git a/internal/backend/passport_ws.go b/internal/backend/passport_ws.go
+--- a/internal/backend/passport_ws.go
++++ b/internal/backend/passport_ws.go
+@@ -9,7 +9,6 @@
+ 	"net/http"
+ 	"os"
+ 	"strings"
+-	"sync"
+ 	"time"
+ 
+ 	"github.com/gorilla/websocket"
+@@ -113,13 +112,22 @@
+ 	if err != nil {
+ 		return Result{}, err
+ 	}
++	connectionID, err := newPassportConnectionID()
++	if err != nil {
++		return Result{}, apiError(http.StatusInternalServerError, "INTERNAL_ERROR", "Unable to establish device connection")
++	}
++	ctx = withPassportConnectionID(ctx, connectionID)
++	ctx = withPassportRequestDiagnostics(ctx, r.RequestID, r.HTTP.Header.Get("X-Request-ID"))
+ 
+ 	return Result{
+ 		Status: http.StatusSwitchingProtocols,
+ 		Stream: func(w http.ResponseWriter) error {
+ 			conn, err := upgrader.Upgrade(w, r.HTTP, nil)
+ 			if err != nil {
+-				s.Log.Error("websocket upgrade failed", "error", err)
++				if s.Log != nil {
++					s.Log.Warn("passport connection upgrade failed", "connectionId", connectionID,
++						"errorClass", classifyStreamInterruption(err, true).errorClass)
++				}
+ 				return err
+ 			}
+ 			defer conn.Close()
+@@ -131,30 +139,36 @@
+ 
+ func (s *Server) runPassportWebSocketLoop(ctx context.Context, conn *websocket.Conn, principal *PassportPrincipal) error {
+ 	configurePassportSocket(conn)
+-	ctx, cancel := context.WithDeadline(ctx, principal.ExpiresAt)
+-	defer cancel()
+-	// Closing the socket also wakes an idle ReadMessage at token expiration.
+-	go func() {
+-		<-ctx.Done()
+-		_ = conn.Close()
++	connectionID := passportConnectionID(ctx)
++	requestAttrs := passportRequestDiagnosticAttrs(ctx)
++	session := newPassportConnectionSession(ctx, conn, principal.ExpiresAt)
++	if s.Log != nil {
++		attrs := []any{"connectionId", connectionID, "openedAt", passportDiagnosticTime(session.openedAt)}
++		attrs = append(attrs, requestAttrs...)
++		s.Log.Info("passport connection opened", attrs...)
++	}
++	defer func() {
++		session.closeIfOpen()
++		snapshot := session.snapshot()
++		if s.Log == nil {
++			return
++		}
++		attrs := []any{"connectionId", connectionID,
++			"closedAt", passportDiagnosticTime(snapshot.closedAt),
++			"durationMs", snapshot.closedAt.Sub(snapshot.openedAt).Milliseconds(),
++			"lastRxAt", passportDiagnosticTime(snapshot.lastRXAt),
++			"lastTxAt", passportDiagnosticTime(snapshot.lastTXAt),
++			"closeCode", snapshot.closeCode,
++			"closeReason", snapshot.closeReason}
++		attrs = append(attrs, requestAttrs...)
++		s.Log.Info("passport connection closed", attrs...)
+ 	}()
+-	var writeMu sync.Mutex
+-	sendJSON := func(v any) error {
+-		writeMu.Lock()
+-		defer writeMu.Unlock()
+-		if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+-			return err
+-		}
+-		return conn.WriteJSON(v)
+-	}
+-	sendBinary := func(data []byte) error {
+-		writeMu.Lock()
+-		defer writeMu.Unlock()
+-		if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+-			return err
+-		}
+-		return conn.WriteMessage(websocket.BinaryMessage, data)
+-	}
++	if err := session.startPing(passportConnectionPingInterval); err != nil {
++		return err
++	}
++	ctx = session.ctx
++	sendJSON := session.sendJSON
++	sendBinary := session.sendBinary
+ 	sendAccessError := func(err error) {
+ 		code, message := "AUTHORIZATION_FAILED", "Unable to verify current device access"
+ 		var appErr *APIError
+@@ -199,9 +213,25 @@
+ 		messageType, message, err := conn.ReadMessage()
+ 		if err != nil {
+ 			stopTTS()
+-			if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
++			if session.closeReason() != "" {
++				if session.closeReason() == "token_expired" || session.closeReason() == "context_ended" {
++					return nil
++				}
++				return err
++			}
++			closeReason, closeCode := passportWebSocketCloseInfo(err)
++			if closeReason == "peer_normal_close" || closeReason == "peer_going_away" || closeReason == "peer_close" {
++				session.finish(closeCode, closeReason)
++			} else {
++				session.terminate(websocket.CloseGoingAway, closeReason, closeReason)
++			}
++			if closeReason == "peer_normal_close" || closeReason == "peer_going_away" {
+ 				return nil
+ 			}
++			return err
++		}
++		if err := session.noteRX(); err != nil {
++			session.terminate(websocket.CloseGoingAway, "read_error", "read_error")
+ 			return err
+ 		}
+ 
+@@ -251,6 +281,7 @@
+ 		case "audio.start":
+ 			if err := s.requirePassportTurnAccess(ctx, principal); err != nil {
+ 				sendAccessError(err)
++				session.terminate(websocket.ClosePolicyViolation, "authorization_failed", "server_error")
+ 				return err
+ 			}
+ 			// User pressed OK button to start talking
+@@ -281,6 +312,7 @@
+ 			}
+ 			if err := s.requirePassportTurnAccess(ctx, principal); err != nil {
+ 				sendAccessError(err)
++				session.terminate(websocket.ClosePolicyViolation, "authorization_failed", "server_error")
+ 				return err
+ 			}
+ 			turnID, endErr := passportAudioEndTurn(currentTurnID, text(frame["turnId"]))
+@@ -394,7 +426,7 @@
+ 		}
+ 		err := publication(ctx, func() error { return rawJSON(value) })
+ 		if err == nil {
+-			s.logPassportVoiceEvent(value)
++			s.logPassportVoiceEvent(value, ctx)
+ 		}
+ 		return err
+ 	}
+diff --git a/internal/backend/passport_voice_diagnostics.go b/internal/backend/passport_voice_diagnostics.go
+--- a/internal/backend/passport_voice_diagnostics.go
++++ b/internal/backend/passport_voice_diagnostics.go
+@@ -19,9 +19,19 @@
+ 	started       time.Time
+ }
+ 
+-func (s *Server) logPassportVoiceEvent(value any) {
++func (s *Server) logPassportVoiceEvent(value any, contexts ...context.Context) {
+ 	if s.Log == nil {
+ 		return
++	}
++	var connectionID string
++	if len(contexts) > 0 {
++		connectionID = passportConnectionID(contexts[0])
++	}
++	attrs := func(values ...any) []any {
++		if connectionID != "" {
++			values = append(values, "connectionId", connectionID)
++		}
++		return values
+ 	}
+ 	event, ok := value.(Object)
+ 	if !ok {
+@@ -31,10 +41,10 @@
+ 	switch typeName {
+ 	case "asr.final", "assistant.final":
+ 		content, _ := event["text"].(string)
+-		s.Log.Info("passport voice event", "type", typeName, "textBytes", len(content))
++		s.Log.Info("passport voice event", attrs("type", typeName, "textBytes", len(content))...)
+ 	case "error":
+ 		code, _ := event["code"].(string)
+-		s.Log.Info("passport voice event", "type", typeName, "code", safePassportVoiceCode(code))
++		s.Log.Info("passport voice event", attrs("type", typeName, "code", safePassportVoiceCode(code))...)
+ 	}
+ }
+ 
+@@ -72,15 +82,21 @@
+ 	diagnostic.phase, diagnostic.code = phase, "WS_AUDIO_SEND_FAILED"
+ }
+ 
+-func (s *Server) logPassportSpeechOutcome(diagnostic *passportSpeechDiagnostic) {
++func (s *Server) logPassportSpeechOutcome(diagnostic *passportSpeechDiagnostic, contexts ...context.Context) {
+ 	if s.Log == nil {
+ 		return
+ 	}
+-	s.Log.Info("passport speech outcome", "phase", diagnostic.phase,
++	attrs := []any{"phase", diagnostic.phase,
+ 		"code", diagnostic.code, "provider", diagnostic.provider,
+ 		"pcmBytes", diagnostic.pcmBytes, "sentBytes", diagnostic.sentBytes,
+ 		"chunks", diagnostic.chunks, "peakAmplitude", diagnostic.peakAmplitude,
+-		"elapsedMs", time.Since(diagnostic.started).Milliseconds())
++		"elapsedMs", time.Since(diagnostic.started).Milliseconds()}
++	if len(contexts) > 0 {
++		if connectionID := passportConnectionID(contexts[0]); connectionID != "" {
++			attrs = append(attrs, "connectionId", connectionID)
++		}
++	}
++	s.Log.Info("passport speech outcome", attrs...)
+ }
+ 
+ func passportPCMPeak(pcm []byte) int {
+diff --git a/internal/backend/stream_diagnostics.go b/internal/backend/stream_diagnostics.go
+--- a/internal/backend/stream_diagnostics.go
++++ b/internal/backend/stream_diagnostics.go
+@@ -18,6 +18,7 @@
+ 	errorClass            string
+ 	websocketCloseCode    int
+ 	hasWebsocketCloseCode bool
++	websocketCloseReason  string
+ }
+ 
+ func classifyStreamInterruption(err error, isWebSocket bool) streamInterruptionDiagnostic {
+@@ -58,12 +59,58 @@
+ 				diagnostic.errorClass = "websocket_close"
+ 				diagnostic.websocketCloseCode = closeErr.Code
+ 				diagnostic.hasWebsocketCloseCode = true
++				diagnostic.websocketCloseReason = safeWebSocketCloseReason(closeErr.Code, closeErr.Text)
+ 			} else if isGorillaProtocolError(err) {
+ 				diagnostic.errorClass = "websocket_protocol"
+ 			}
+ 		}
+ 	}
+ 	return diagnostic
++}
++
++func safeWebSocketCloseReason(code int, _ string) string {
++	switch code {
++	case websocket.CloseNormalClosure:
++		return "peer_normal_close"
++	case websocket.CloseGoingAway:
++		return "peer_going_away"
++	default:
++		return "peer_close"
++	}
++}
++
++// passportWebSocketCloseInfo converts a read failure into a fixed, safe
++// lifecycle reason. Peer text cannot establish a local token-expiry cause;
++// only the authenticated session's own expiry timer can set that state.
++func passportWebSocketCloseInfo(err error) (string, int) {
++	if err == nil {
++		return "read_error", 0
++	}
++	var closeErr *websocket.CloseError
++	if errors.As(err, &closeErr) {
++		return safeWebSocketCloseReason(closeErr.Code, closeErr.Text), closeErr.Code
++	}
++	diagnostic := classifyStreamInterruption(err, true)
++	switch diagnostic.errorClass {
++	case "context_canceled":
++		return "context_ended", 0
++	case "context_deadline", "network_timeout":
++		return "read_timeout", 0
++	case "connection_reset":
++		return "connection_reset", 0
++	case "connection_aborted":
++		return "connection_aborted", 0
++	case "broken_pipe":
++		return "broken_pipe", 0
++	case "closed":
++		return "closed", 0
++	case "websocket_read_limit":
++		return "read_limit", 0
++	case "websocket_protocol":
++		return "websocket_protocol", 0
++	default:
++		return "read_error", 0
++	}
+ }
+ 
+ func isNetworkTimeout(err error) bool {
+@@ -140,6 +187,7 @@
+ 	}
+ 	if diagnostic.hasWebsocketCloseCode {
+ 		attrs = append(attrs, "websocketCloseCode", diagnostic.websocketCloseCode)
++		attrs = append(attrs, "websocketCloseReason", diagnostic.websocketCloseReason)
+ 	}
+ 	s.Log.Warn("stream interrupted", attrs...)
+ }
+diff --git a/internal/backend/passport_tts.go b/internal/backend/passport_tts.go
+--- a/internal/backend/passport_tts.go
++++ b/internal/backend/passport_tts.go
+@@ -342,7 +342,7 @@
+ // preserves the existing 24 kHz mono PCM event and binary-chunk contract.
+ func (s *Server) streamPassportTTS(ctx context.Context, common nativeProviderConfig, turnID, textToSpeak string, sendJSON func(any) error, sendBinary func([]byte) error) {
+ 	diagnostic := passportSpeechDiagnostic{phase: "configuration", started: time.Now()}
+-	defer s.logPassportSpeechOutcome(&diagnostic)
++	defer s.logPassportSpeechOutcome(&diagnostic, ctx)
+ 	config, err := passportTTSConfiguration(common)
+ 	if err != nil {
+ 		diagnostic.failure("configuration", err)
+@@ -350,6 +350,7 @@
+ 		return
+ 	}
+ 	diagnostic.provider = config.Mode
++	ctx = s.withPassportTTSStageLogging(ctx, config.Mode)
+ 	pcm, err := synthesizePassportTTS(ctx, config, textToSpeak)
+ 	if err != nil {
+ 		diagnostic.failure("synthesis", err)
+diff --git a/internal/backend/passport_tts_local.go b/internal/backend/passport_tts_local.go
+--- a/internal/backend/passport_tts_local.go
++++ b/internal/backend/passport_tts_local.go
+@@ -151,10 +151,10 @@
+ 	switch config.engine {
+ 	case "local-espeak":
+ 		waveArgs := []string{"--stdin", "--stdout", "-v", "cmn"}
+-		waveErr = runLocalPassportTTSStep(requestCtx, config, config.espeakPath, waveArgs, strings.NewReader(text), waveWriter, tempDir)
++		waveErr = runObservedLocalPassportTTSStep(requestCtx, config, "espeak", config.espeakPath, waveArgs, strings.NewReader(text), waveWriter, tempDir)
+ 	case "local-sherpa":
+ 		waveArgs := []string{"-I", config.sherpaScriptPath}
+-		waveErr = runLocalPassportTTSStep(requestCtx, config, config.sherpaPythonPath, waveArgs, strings.NewReader(text), waveWriter, tempDir)
++		waveErr = runObservedLocalPassportTTSStep(requestCtx, config, "sherpa", config.sherpaPythonPath, waveArgs, strings.NewReader(text), waveWriter, tempDir)
+ 	default:
+ 		return nil, passportTTSFailure("TTS_PROVIDER_CONFIG_INVALID", "Local speech synthesis engine is unsupported", false)
+ 	}
+@@ -176,7 +176,7 @@
+ 	pcmBuffer := &bytes.Buffer{}
+ 	pcmWriter := &localPassportTTSBoundedWriter{writer: pcmBuffer, limit: maxPassportTTSOutputBytes}
+ 	ffmpegArgs := []string{"-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "1", "-filter_threads", "1", "-i", wavePath, "-map_metadata", "-1", "-threads", "1", "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "24000", "-ac", "1", "pipe:1"}
+-	if err := runLocalPassportTTSStep(requestCtx, config, config.ffmpegPath, ffmpegArgs, nil, pcmWriter, tempDir); err != nil {
++	if err := runObservedLocalPassportTTSStep(requestCtx, config, "ffmpeg", config.ffmpegPath, ffmpegArgs, nil, pcmWriter, tempDir); err != nil {
+ 		return nil, err
+ 	}
+ 	pcm = pcmBuffer.Bytes()
+diff --git a/internal/backend/passport_tts_stages.go b/internal/backend/passport_tts_stages.go
+new file mode 100644
+--- /dev/null
++++ b/internal/backend/passport_tts_stages.go
+@@ -0,0 +1,42 @@
++package backend
++
++import (
++	"context"
++	"io"
++	"time"
++)
++
++type passportTTSStageObserverKey struct{}
++type passportTTSStageObserver func(string, time.Duration, int64, error)
++
++// Carry the observer with the turn, keeping simultaneous connections separate.
++// Only fixed stage names, typed codes and numeric measurements reach logs.
++func (s *Server) withPassportTTSStageLogging(ctx context.Context, provider string) context.Context {
++	if s.Log == nil || (provider != "local-sherpa" && provider != "local-espeak") {
++		return ctx
++	}
++	observer := passportTTSStageObserver(func(stage string, elapsed time.Duration, outputBytes int64, err error) {
++		// This observes process exit; the caller still validates the WAV/PCM.
++		// A successful process must not imply valid or complete speech output.
++		code := "PROCESS_EXITED"
++		if err != nil {
++			code = safePassportVoiceCode(text(passportTTSErrorEvent("", err)["code"]))
++		}
++		attrs := []any{"phase", stage, "provider", provider, "code", code,
++			"elapsedMs", elapsed.Milliseconds(), "outputBytes", outputBytes}
++		if connectionID := passportConnectionID(ctx); connectionID != "" {
++			attrs = append(attrs, "connectionId", connectionID)
++		}
++		s.Log.Info("passport synthesis stage", attrs...)
++	})
++	return context.WithValue(ctx, passportTTSStageObserverKey{}, observer)
++}
++
++func runObservedLocalPassportTTSStep(ctx context.Context, config localPassportTTSConfig, stage, executable string, argv []string, stdin io.Reader, stdout *localPassportTTSBoundedWriter, tempDir string) error {
++	started := time.Now()
++	err := runLocalPassportTTSStep(ctx, config, executable, argv, stdin, stdout, tempDir)
++	if observer, ok := ctx.Value(passportTTSStageObserverKey{}).(passportTTSStageObserver); ok {
++		observer(stage, time.Since(started), stdout.written, err)
++	}
++	return err
++}
+diff --git a/internal/backend/passport_tts_stages_test.go b/internal/backend/passport_tts_stages_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/backend/passport_tts_stages_test.go
+@@ -0,0 +1,69 @@
++package backend
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"errors"
++	"log/slog"
++	"strings"
++	"testing"
++	"time"
++)
++
++func TestPassportTTSStageDiagnosticsKeepTypedEvidenceWithoutInputOrRawErrors(t *testing.T) {
++	var logs bytes.Buffer
++	s := &Server{Log: slog.New(slog.NewJSONHandler(&logs, nil))}
++	ctx := s.withPassportTTSStageLogging(context.Background(), "local-sherpa")
++	observer, ok := ctx.Value(passportTTSStageObserverKey{}).(passportTTSStageObserver)
++	if !ok {
++		t.Fatal("stage observer not installed")
++	}
++	observer("sherpa", 20*time.Second, 0, passportTTSFailure("TTS_PROVIDER_TIMEOUT", "test_private_reply_and_key", true))
++	observer("ffmpeg", 12*time.Millisecond, 4800, nil)
++	observer("sherpa", time.Millisecond, 0, errors.New("test_private_raw_error"))
++	if strings.Contains(logs.String(), "test_private") {
++		t.Fatal("stage diagnostic exposed untrusted details")
++	}
++	decoder := json.NewDecoder(&logs)
++	for i, expected := range []struct {
++		stage, code     string
++		elapsed, output int
++	}{
++		{"sherpa", "TTS_PROVIDER_TIMEOUT", 20000, 0},
++		{"ffmpeg", "PROCESS_EXITED", 12, 4800},
++		{"sherpa", "TTS_PROVIDER_FAILED", 1, 0},
++	} {
++		var row map[string]any
++		if err := decoder.Decode(&row); err != nil {
++			t.Fatal(err)
++		}
++		if row["msg"] != "passport synthesis stage" || row["phase"] != expected.stage || row["code"] != expected.code || row["elapsedMs"] != float64(expected.elapsed) || row["outputBytes"] != float64(expected.output) {
++			t.Fatalf("stage %d evidence differs: %#v", i, row)
++		}
++	}
++}
++
++func TestPassportTTSStageObserverIsScopedToTurnContext(t *testing.T) {
++	parent := context.Background()
++	ctx := (&Server{}).withPassportTTSStageLogging(parent, "local-sherpa")
++	if ctx != parent {
++		t.Fatal("nil logger changed turn context")
++	}
++	var first, second bytes.Buffer
++	s1 := &Server{Log: slog.New(slog.NewJSONHandler(&first, nil))}
++	s2 := &Server{Log: slog.New(slog.NewJSONHandler(&second, nil))}
++	if s1.withPassportTTSStageLogging(parent, "openai-compatible") != parent {
++		t.Fatal("local process observer was installed for a remote provider")
++	}
++	c1 := s1.withPassportTTSStageLogging(parent, "local-sherpa")
++	c2 := s2.withPassportTTSStageLogging(parent, "local-espeak")
++	c1.Value(passportTTSStageObserverKey{}).(passportTTSStageObserver)("sherpa", time.Millisecond, 100, nil)
++	if second.Len() != 0 || !strings.Contains(first.String(), "local-sherpa") || parent.Value(passportTTSStageObserverKey{}) != nil {
++		t.Fatal("stage observer escaped its connection context")
++	}
++	c2.Value(passportTTSStageObserverKey{}).(passportTTSStageObserver)("espeak", time.Millisecond, 50, nil)
++	if strings.Contains(second.String(), "local-sherpa") || !strings.Contains(second.String(), "local-espeak") {
++		t.Fatal("stage observer mixed provider evidence")
++	}
++}
+diff --git a/deploy/tts/synthesize.py b/deploy/tts/synthesize.py
+new file mode 100644
+--- /dev/null
++++ b/deploy/tts/synthesize.py
+@@ -0,0 +1,108 @@
++#!/usr/bin/env python3
++"""Fixed offline MeloTTS renderer, launched by the guarded Passport runner.
++
++Install this file as /srv/growdesk-tts/synthesize.py with the official
++vits-melo-tts-zh_en release extracted to /srv/growdesk-tts/model. No runtime
++downloads, configurable paths, shell invocation, or network provider exist.
++"""
++
++import io
++import stat
++import sys
++import wave
++from pathlib import Path
++
++import numpy as np
++import sherpa_onnx
++
++
++MAX_TEXT_BYTES = 8 * 1024
++MAX_WAVE_BYTES = 12 * 1024 * 1024
++MODEL_ROOT = Path("/srv/growdesk-tts/model")
++
++
++def render(text):
++    for directory in (MODEL_ROOT, *MODEL_ROOT.parents):
++        info = directory.lstat()
++        if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
++            raise ValueError("fixed local TTS model directory is unprotected")
++    for name in ("model.onnx", "tokens.txt", "lexicon.txt", "phone.fst", "date.fst", "number.fst"):
++        info = (MODEL_ROOT / name).lstat()
++        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
++            raise ValueError("fixed local TTS model asset is unprotected")
++    config = sherpa_onnx.OfflineTtsConfig(
++        model=sherpa_onnx.OfflineTtsModelConfig(
++            vits=sherpa_onnx.OfflineTtsVitsModelConfig(
++                model=str(MODEL_ROOT / "model.onnx"),
++                tokens=str(MODEL_ROOT / "tokens.txt"),
++                lexicon=str(MODEL_ROOT / "lexicon.txt"),
++            ),
++            num_threads=4,
++            provider="cpu",
++            debug=False,
++        ),
++        rule_fsts=",".join(
++            str(MODEL_ROOT / name)
++            for name in ("phone.fst", "date.fst", "number.fst")
++        ),
++        max_num_sentences=1,
++    )
++    if not config.validate():
++        raise ValueError("fixed local TTS model configuration is invalid")
++    engine = sherpa_onnx.OfflineTts(config)
++    generated_samples = 0
++    exceeded = False
++
++    def bounded_batch(samples, progress):
++        nonlocal generated_samples, exceeded
++        generated_samples += len(samples)
++        if generated_samples * 2 + 44 > MAX_WAVE_BYTES:
++            exceeded = True
++            return 0
++        return 1
++
++    # In the installed VITS implementation, 1 continues and 0 stops later
++    # batches. Reject an interrupted result rather than emitting partial audio.
++    # Go also enforces process time/CPU/address-space limits during each batch.
++    audio = engine.generate(text, sid=0, speed=1.0, callback=bounded_batch)
++    if exceeded:
++        raise ValueError("local TTS generation exceeded its audio byte budget")
++    samples = np.asarray(audio.samples)
++    if (
++        audio.sample_rate != 44100
++        or samples.ndim != 1
++        or len(samples) == 0
++        or len(samples) * 2 + 44 > MAX_WAVE_BYTES
++        or not np.isfinite(samples).all()
++    ):
++        raise ValueError("local TTS audio exceeds the fixed format or byte budget")
++    pcm = np.clip(samples * 32767, -32768, 32767).astype("<i2").tobytes()
++    output = io.BytesIO()
++    with wave.open(output, "wb") as wav:
++        wav.setnchannels(1)
++        wav.setsampwidth(2)
++        wav.setframerate(audio.sample_rate)
++        wav.writeframes(pcm)
++    return output.getvalue()
++
++
++def main():
++    if len(sys.argv) != 1:
++        raise ValueError("local TTS accepts text only on stdin")
++    raw = sys.stdin.buffer.read(MAX_TEXT_BYTES + 1)
++    if not raw or len(raw) > MAX_TEXT_BYTES:
++        raise ValueError("local TTS input exceeds its byte budget")
++    text = raw.decode("utf-8", errors="strict")
++    if not text.strip() or "\x00" in text:
++        raise ValueError("local TTS input is invalid")
++    sys.stdout.buffer.write(render(text))
++    sys.stdout.buffer.flush()
++
++
++if __name__ == "__main__":
++    try:
++        main()
++    except Exception:
++        # Never log input text, arbitrary paths, or package exception details.
++        print("Local speech synthesis failed", file=sys.stderr)
++        raise SystemExit(1)
+diff --git a/scripts/passport-tts-benchmark.py b/scripts/passport-tts-benchmark.py
+new file mode 100644
+--- /dev/null
++++ b/scripts/passport-tts-benchmark.py
+@@ -0,0 +1,363 @@
++#!/usr/bin/env python3
++"""Bounded offline benchmark of the exact candidate TTS renderer source.
++
++Thread variants are derived from deploy/tts/synthesize.py by replacing only
++its num_threads=4 setting. The 4-thread run executes that candidate file as-is.
++No model implementation is copied into this harness.
++"""
++from __future__ import annotations
++
++import argparse
++import array
++import datetime as dt
++import hashlib
++import io
++import json
++import math
++import os
++import pathlib
++import resource
++import signal
++import stat
++import subprocess
++import sys
++import tempfile
++import time
++import wave
++
++ROOT = pathlib.Path(__file__).resolve().parents[1]
++CANDIDATE = ROOT / "deploy/tts/synthesize.py"
++EVIDENCE = ROOT / "evidence/tasks/PASSPORT_TTS_FIX_20261023/tts-benchmark-candidate-results.json"
++PYTHON = pathlib.Path("/srv/growdesk-tts/venv/bin/python")
++FFMPEG = pathlib.Path("/usr/bin/ffmpeg")
++ASR_RUN = pathlib.Path("/srv/asr/run.sh")
++ASR_SOURCE = pathlib.Path("/srv/asr/sensevoice.py")
++EXPECTED_CANDIDATE_SHA256 = "dbe56d3094a9ef2e1334e59e8af0a2e5270dea30d67e49e1ac29936226027a65"
++EXPECTED_ASR_RUN_SHA256 = "50c3a589c72bfa91a94075c64cac0a53a78768f3810162fc66b8ea155ab699c6"
++EXPECTED_ASR_SOURCE_SHA256 = "d0facc9665aa87c0fed8bb845d46b210cb8a374708e218a189a59b19adbb22c4"
++TEXT = (
++    "test_宝宝刚刚喝了140毫升配方奶，我已经为你准备好记录。"
++    "你可以按确认键保存，也可以继续告诉我实际喂奶时间或补充说明。"
++)
++TEXT_BYTES = TEXT.encode("utf-8")
++MAX_WAVE_BYTES = 12 * 1024 * 1024
++MAX_PCM_BYTES = 8 * 1024 * 1024
++MAX_CPU_SECONDS = 89
++WALL_TIMEOUT_SECONDS = 90
++MEMORY_BYTES = 4 * 1024 * 1024 * 1024
++
++
++class ChildTimedOut(Exception):
++    pass
++
++
++def sha256(data: bytes) -> str:
++    return hashlib.sha256(data).hexdigest()
++
++
++def minimal_environment(private_dir: str) -> dict[str, str]:
++    # Deliberately do not inherit caller variables, credentials, or provider config.
++    return {
++        "PATH": "/usr/bin:/bin",
++        "HOME": private_dir,
++        "TMPDIR": private_dir,
++        "LANG": "C.UTF-8",
++        "LC_ALL": "C.UTF-8",
++    }
++
++
++def apply_child_limits() -> None:
++    resource.setrlimit(resource.RLIMIT_CPU, (85, MAX_CPU_SECONDS))
++    resource.setrlimit(resource.RLIMIT_AS, (MEMORY_BYTES, MEMORY_BYTES))
++    resource.setrlimit(resource.RLIMIT_FSIZE, (16 * 1024 * 1024, 16 * 1024 * 1024))
++    resource.setrlimit(resource.RLIMIT_NOFILE, (128, 128))
++
++
++def run_bounded(argv: list[str], *, input_bytes: bytes | None, cwd: str, timeout: int = WALL_TIMEOUT_SECONDS) -> tuple[int, bytes, bytes, float]:
++    started = time.perf_counter()
++    process = subprocess.Popen(
++        argv,
++        stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
++        stdout=subprocess.PIPE,
++        stderr=subprocess.PIPE,
++        cwd=cwd,
++        env=minimal_environment(cwd),
++        start_new_session=True,
++        preexec_fn=apply_child_limits,
++    )
++    try:
++        stdout, stderr = process.communicate(input=input_bytes, timeout=timeout)
++    except subprocess.TimeoutExpired:
++        try:
++            os.killpg(process.pid, signal.SIGTERM)
++        except ProcessLookupError:
++            pass
++        try:
++            process.communicate(timeout=2)
++        except subprocess.TimeoutExpired:
++            try:
++                os.killpg(process.pid, signal.SIGKILL)
++            except ProcessLookupError:
++                pass
++            process.communicate()
++        raise ChildTimedOut from None
++    return process.returncode, stdout, stderr, (time.perf_counter() - started) * 1000
++
++
++def pcm_stats(data: bytes, sample_rate: int) -> dict[str, int | float]:
++    if not data or len(data) > MAX_PCM_BYTES or len(data) % 2:
++        raise ValueError("PCM is empty, over budget, or has an odd byte count")
++    samples = array.array("h")
++    samples.frombytes(data)
++    if sys.byteorder != "little":
++        samples.byteswap()
++    peak = max((abs(int(value)) for value in samples), default=0)
++    nonzero = sum(value != 0 for value in samples)
++    if peak <= 0 or nonzero == 0:
++        raise ValueError("PCM contains only silence")
++    rms = math.sqrt(sum(int(value) * int(value) for value in samples) / len(samples))
++    return {
++        "bytes": len(data),
++        "durationMs": round(len(samples) * 1000 / sample_rate, 3),
++        "peakAmplitude": peak,
++        "rmsAmplitude": round(rms, 3),
++        "nonzeroSamples": nonzero,
++    }
++
++
++def inspect_wave(data: bytes) -> dict[str, int | float]:
++    if not data or len(data) > MAX_WAVE_BYTES:
++        raise ValueError("WAV is empty or exceeds the candidate output budget")
++    with wave.open(io.BytesIO(data), "rb") as reader:
++        channels = reader.getnchannels()
++        width = reader.getsampwidth()
++        rate = reader.getframerate()
++        frames = reader.getnframes()
++        payload = reader.readframes(frames)
++    if channels != 1 or width != 2 or rate != 44100 or frames <= 0:
++        raise ValueError("WAV format differs from the candidate renderer contract")
++    samples = array.array("h")
++    samples.frombytes(payload)
++    if sys.byteorder != "little":
++        samples.byteswap()
++    peak = max((abs(int(value)) for value in samples), default=0)
++    nonzero = sum(value != 0 for value in samples)
++    if peak <= 0 or nonzero == 0:
++        raise ValueError("WAV contains only silence")
++    return {
++        "bytes": len(data),
++        "channels": channels,
++        "sampleWidthBytes": width,
++        "sampleRate": rate,
++        "frameCount": frames,
++        "durationMs": round(frames * 1000 / rate, 3),
++        "peakAmplitude": peak,
++        "nonzeroSamples": nonzero,
++    }
++
++
++def convert_to_pcm(wav_bytes: bytes, private_dir: str) -> tuple[bytes, float, dict[str, int | float]]:
++    wav_path = pathlib.Path(private_dir) / "test_candidate.wav"
++    wav_path.write_bytes(wav_bytes)
++    wav_path.chmod(0o600)
++    argv = [
++        str(FFMPEG), "-nostdin", "-hide_banner", "-loglevel", "error", "-threads", "1",
++        "-filter_threads", "1", "-i", str(wav_path), "-map_metadata", "-1",
++        "-threads", "1", "-f", "s16le", "-acodec", "pcm_s16le", "-ar", "24000",
++        "-ac", "1", "pipe:1",
++    ]
++    code, pcm, stderr, elapsed_ms = run_bounded(argv, input_bytes=None, cwd=private_dir, timeout=60)
++    if code != 0:
++        raise ValueError(f"ffmpeg failed with exit {code}: {stderr[:200].decode('utf-8', 'replace')}")
++    return pcm, elapsed_ms, pcm_stats(pcm, 24000)
++
++
++def ensure_asr_is_the_reviewed_offline_wrapper() -> dict[str, str]:
++    run_bytes = ASR_RUN.read_bytes()
++    source_bytes = ASR_SOURCE.read_bytes()
++    hashes = {"runShSha256": sha256(run_bytes), "sensevoicePySha256": sha256(source_bytes)}
++    if hashes["runShSha256"] != EXPECTED_ASR_RUN_SHA256 or hashes["sensevoicePySha256"] != EXPECTED_ASR_SOURCE_SHA256:
++        raise ValueError("local ASR wrapper changed since its offline-only source review")
++    # Pinned files are a local ffmpeg -> sherpa-onnx OfflineRecognizer path with a
++    # fixed on-disk model; neither source uses credentials or network clients.
++    return hashes
++
++
++def load_result_document(path: pathlib.Path) -> dict[str, object]:
++    try:
++        info = path.lstat()
++    except FileNotFoundError:
++        return {"schemaVersion": 2, "results": {}}
++    except OSError as exc:
++        raise ValueError(f"refusing to overwrite inaccessible result JSON at {path}: {type(exc).__name__}") from None
++    if not stat.S_ISREG(info.st_mode):
++        raise ValueError(f"refusing to overwrite non-regular result path at {path}")
++    try:
++        raw = path.read_bytes()
++        document = json.loads(raw.decode("utf-8"))
++    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
++        raise ValueError(f"refusing to overwrite unreadable result JSON at {path}: {type(exc).__name__}") from None
++    if not isinstance(document, dict):
++        raise ValueError(f"refusing to overwrite non-object result JSON at {path}")
++    if "results" in document and not isinstance(document["results"], dict):
++        raise ValueError(f"refusing to overwrite malformed results object at {path}")
++    return document
++
++
++def save_result(path: pathlib.Path, key: str, value: dict[str, object]) -> None:
++    document = load_result_document(path)
++    results = document.setdefault("results", {})
++    assert isinstance(results, dict)
++    results[key] = value
++    document.update({
++        "schemaVersion": 2,
++        "updatedAtUtc": dt.datetime.now(dt.timezone.utc).isoformat(),
++        "textBytes": len(TEXT_BYTES),
++        "source": str(CANDIDATE),
++        "sourceSha256": EXPECTED_CANDIDATE_SHA256,
++        "networkUsed": False,
++        "productionApiOrDatabaseUsed": False,
++        "limits": {
++            "perChildWallSeconds": WALL_TIMEOUT_SECONDS,
++            "perProcessCpuSecondsHard": MAX_CPU_SECONDS,
++            "addressSpaceBytes": MEMORY_BYTES,
++            "runsAreSequential": True,
++        },
++    })
++    path.parent.mkdir(parents=True, exist_ok=True)
++    fd, temp_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
++    try:
++        os.fchmod(fd, 0o600)
++        with os.fdopen(fd, "w", encoding="utf-8") as output:
++            json.dump(document, output, indent=2, sort_keys=True)
++            output.write("\n")
++            output.flush()
++            os.fsync(output.fileno())
++        os.replace(temp_name, path)
++        path.chmod(0o600)
++    except BaseException:
++        try:
++            os.unlink(temp_name)
++        except FileNotFoundError:
++            pass
++        raise
++
++
++def verify_fail_closed_json_behavior(private_dir: str) -> None:
++    bad_path = pathlib.Path(private_dir) / "bad-results.json"
++    bad_bytes = b'{"results": not-json\n'
++    bad_path.write_bytes(bad_bytes)
++    try:
++        save_result(bad_path, "must-not-appear", {"status": "ok"})
++    except ValueError:
++        if bad_path.read_bytes() != bad_bytes:
++            raise AssertionError("malformed JSON was changed before rejection") from None
++    else:
++        raise AssertionError("malformed JSON was silently accepted")
++
++
++def candidate_source_for_threads(threads: int, private_dir: str) -> tuple[pathlib.Path, str, bool]:
++    source_bytes = CANDIDATE.read_bytes()
++    actual_hash = sha256(source_bytes)
++    if actual_hash != EXPECTED_CANDIDATE_SHA256:
++        raise ValueError(f"candidate source hash mismatch: {actual_hash}")
++    marker = b"num_threads=4,"
++    if source_bytes.count(marker) != 1:
++        raise ValueError("candidate must contain exactly one num_threads=4 setting")
++    if threads == 4:
++        return CANDIDATE, actual_hash, False
++    derived = source_bytes.replace(marker, f"num_threads={threads},".encode("ascii"), 1)
++    if derived.replace(f"num_threads={threads},".encode("ascii"), marker, 1) != source_bytes:
++        raise ValueError("thread variant differs from candidate by more than its thread setting")
++    path = pathlib.Path(private_dir) / f"synthesize-threads-{threads}.py"
++    path.write_bytes(derived)
++    path.chmod(0o600)
++    return path, sha256(derived), True
++
++
++def run_asr(wav_path: pathlib.Path, private_dir: str) -> dict[str, object]:
++    provenance = ensure_asr_is_the_reviewed_offline_wrapper()
++    code, stdout, stderr, wall_ms = run_bounded(
++        [str(ASR_RUN), str(wav_path)], input_bytes=None, cwd=private_dir, timeout=90
++    )
++    recognized = stdout.decode("utf-8", "replace").strip()
++    return {
++        "status": "ok" if code == 0 and bool(recognized) else "failed",
++        "exitCode": code,
++        "wallMs": round(wall_ms, 3),
++        "recognizedText": recognized[:1000],
++        "stderr": stderr[:200].decode("utf-8", "replace"),
++        "offlineWrapper": provenance,
++    }
++
++
++def run_once(threads: int, run_number: int, do_asr: bool) -> dict[str, object]:
++    result: dict[str, object] = {
++        "status": "failed",
++        "threads": threads,
++        "run": run_number,
++        "textBytes": len(TEXT_BYTES),
++        "textPrefix": "test_",
++    }
++    with tempfile.TemporaryDirectory(prefix="passport-tts-candidate-", dir="/tmp") as private_dir:
++        source_path, source_hash, derived = candidate_source_for_threads(threads, private_dir)
++        result.update({"rendererSourceSha256": source_hash, "derivedOnlyByNumThreads": derived})
++        started = time.perf_counter()
++        try:
++            code, wav_bytes, stderr, synth_wall_ms = run_bounded(
++                [str(PYTHON), "-I", str(source_path)], input_bytes=TEXT_BYTES, cwd=private_dir
++            )
++        except ChildTimedOut:
++            result.update({"status": "timeout", "synthWallMs": round((time.perf_counter() - started) * 1000, 3)})
++            return result
++        result["synthWallMs"] = round(synth_wall_ms, 3)
++        if code != 0:
++            result.update({"status": "failed", "rendererExitCode": code, "stderr": stderr[:200].decode("utf-8", "replace")})
++            return result
++        wave_info = inspect_wave(wav_bytes)
++        pcm, ffmpeg_ms, pcm_info = convert_to_pcm(wav_bytes, private_dir)
++        result.update({"wav": wave_info, "ffmpegMs": round(ffmpeg_ms, 3), "pcm24k": pcm_info})
++        if do_asr:
++            wav_path = pathlib.Path(private_dir) / "candidate-for-asr.wav"
++            wav_path.write_bytes(wav_bytes)
++            wav_path.chmod(0o600)
++            result["asr"] = run_asr(wav_path, private_dir)
++        result["totalWallMs"] = round((time.perf_counter() - started) * 1000, 3)
++        result["status"] = "ok" if "asr" not in result or result["asr"]["status"] == "ok" else "asr_failed"
++    return result
++
++
++def main() -> int:
++    if not (150 <= len(TEXT_BYTES) <= 180) or not TEXT_BYTES.startswith(b"test_"):
++        raise SystemExit("fixed benchmark input must be about 165 bytes and start with test_")
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("--threads", type=int, choices=(1, 2, 4), default=4)
++    parser.add_argument("--repetitions", type=int, choices=(1, 2, 3, 4, 5), default=3)
++    parser.add_argument("--asr", action="store_true", help="run the reviewed local offline ASR on the first output")
++    parser.add_argument("--self-test-json", action="store_true", help="test fail-closed JSON handling in private /tmp")
++    args = parser.parse_args()
++    if args.self_test_json:
++        with tempfile.TemporaryDirectory(prefix="passport-tts-json-check-", dir="/tmp") as private_dir:
++            verify_fail_closed_json_behavior(private_dir)
++        print("fail-closed JSON check passed; malformed file preserved", flush=True)
++        return 0
++    if not PYTHON.is_file() or not FFMPEG.is_file() or not CANDIDATE.is_file():
++        raise SystemExit("candidate renderer, installed offline Python, or ffmpeg is missing")
++    source_hash = sha256(CANDIDATE.read_bytes())
++    if source_hash != EXPECTED_CANDIDATE_SHA256:
++        raise SystemExit(f"candidate source hash mismatch: {source_hash}")
++    if len(TEXT_BYTES) != 167:
++        raise SystemExit(f"fixed test text changed unexpectedly: {len(TEXT_BYTES)} bytes")
++
++    overall_ok = True
++    for run_number in range(1, args.repetitions + 1):
++        result = run_once(args.threads, run_number, args.asr and run_number == 1)
++        key = f"candidate_threads{args.threads}_run{run_number}"
++        save_result(EVIDENCE, key, result)
++        print(json.dumps({"resultKey": key, **result}, ensure_ascii=False, sort_keys=True), flush=True)
++        overall_ok = overall_ok and result.get("status") == "ok"
++    return 0 if overall_ok else 1
++
++
++if __name__ == "__main__":
++    raise SystemExit(main())
+diff --git a/internal/backend/passport_tts_stages_linux_test.go b/internal/backend/passport_tts_stages_linux_test.go
+new file mode 100644
+--- /dev/null
++++ b/internal/backend/passport_tts_stages_linux_test.go
+@@ -0,0 +1,49 @@
++//go:build linux && !race
++
++package backend
++
++import (
++	"bytes"
++	"context"
++	"encoding/json"
++	"io"
++	"log/slog"
++	"strings"
++	"testing"
++	"time"
++)
++
++func TestPassportTTSStageDiagnosticsObserveInstalledLocalPipeline(t *testing.T) {
++	requireLocalPassportTTSAcceptance(t)
++	config := localPassportTTSSherpaTestConfig(t)
++	config.timeout = 20 * time.Second
++	config.tempParent = t.TempDir()
++	var logs bytes.Buffer
++	s := &Server{Log: slog.New(slog.NewJSONHandler(&logs, nil))}
++	ctx := s.withPassportTTSStageLogging(withPassportConnectionID(context.Background(), "test_connection"), "local-sherpa")
++	pcm, err := synthesizeLocalPassportTTS(ctx, config, "这是隔离的语音测试。")
++	if err != nil || !validLocalPassportTTSPCM(pcm) || passportPCMPeak(pcm) == 0 {
++		t.Fatalf("installed pipeline produced invalid speech: bytes=%d err=%v", len(pcm), err)
++	}
++	decoder := json.NewDecoder(&logs)
++	for _, expected := range []string{"sherpa", "ffmpeg"} {
++		var event Object
++		if err := decoder.Decode(&event); err != nil {
++			t.Fatal(err)
++		}
++		if event["phase"] != expected || event["code"] != "PROCESS_EXITED" || event["connectionId"] != "test_connection" || event["outputBytes"].(float64) <= 0 || event["elapsedMs"].(float64) <= 0 {
++			t.Fatalf("missing actual stage evidence: %#v", event)
++		}
++		for _, forbidden := range []string{"这是隔离", "Authorization", "Bearer", "/srv/", "/tmp/"} {
++			raw, _ := json.Marshal(event)
++			if strings.Contains(string(raw), forbidden) {
++				t.Fatal("local pipeline diagnostic exposed input or execution details")
++			}
++		}
++	}
++	var extra Object
++	if err := decoder.Decode(&extra); err != io.EOF {
++		t.Fatalf("unexpected stage diagnostic: %#v err=%v", extra, err)
++	}
++	assertLocalPassportTTSTempParentEmpty(t, config.tempParent)
++}

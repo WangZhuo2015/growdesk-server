@@ -1,0 +1,61 @@
+diff --git a/app/api/mcp/usage/route.ts b/app/api/mcp/usage/route.ts
+index 8db5a5b7..2ce31184 100644
+--- a/app/api/mcp/usage/route.ts
++++ b/app/api/mcp/usage/route.ts
+@@ -1,10 +1,11 @@
+ import { NextResponse } from "next/server";
+ import { requireAuth } from "@/lib/api-helpers";
+-import { getMcpUsageStatistics } from "@/lib/mcp/usage-service";
++import { getMcpUsageStatistics, type McpUsageDashboardData } from "@/lib/mcp/usage-service";
+ import { GROWDESK_CONFIG } from "@/lib/config";
+ import { resolveBffSession } from "@/lib/growdesk/session";
+ import { loadWebBaby } from "@/lib/growdesk/bridge-identity";
+ import { growdeskFetch } from "@/lib/growdesk/client";
++import { BridgeError } from "@/lib/growdesk/bridge-protocol";
+ 
+ export const dynamic = "force-dynamic";
+ 
+@@ -19,11 +20,20 @@ export async function GET(request: Request) {
+       const requestedBabyId = searchParams.get("babyId");
+       const baby = await loadWebBaby(growdeskFetch, bffSession.accessToken, requestedBabyId);
+ 
+-      const data = {
+-        babyInfo: {
+-          babyId: baby?.id || requestedBabyId || "",
+-          babyName: baby?.nickname || "好好",
+-          familyId: baby?.familyId || "",
++      if (!baby) {
++        return NextResponse.json(
++          { success: false, error: "家庭中未创建宝宝档案" },
++          { status: 400 }
++        );
++      }
++
++      // Keep the same response contract as the legacy statistics service.
++      // A successful response must always contain an authorized baby.
++      const data: McpUsageDashboardData = {
++        baby: {
++          id: baby.id,
++          nickname: baby.nickname,
++          familyId: baby.familyId,
+           familyName: "家庭",
+         },
+         overview: {
+@@ -54,9 +64,15 @@ export async function GET(request: Request) {
+ 
+     const data = await getMcpUsageStatistics(auth.user.id, babyId);
+     return NextResponse.json({ success: true, data });
+-  } catch (error: any) {
++  } catch (error: unknown) {
++    if (error instanceof BridgeError) {
++      return NextResponse.json(
++        { success: false, error: error.message },
++        { status: error.status }
++      );
++    }
+     console.error("GET /api/mcp/usage error:", error);
+-    const message = error?.message || "获取 AI 使用统计失败";
++    const message = error instanceof Error ? error.message : "获取 AI 使用统计失败";
+     const isClientError =
+       message.includes("未加入任何家庭") ||
+       message.includes("不存在或无权访问") ||

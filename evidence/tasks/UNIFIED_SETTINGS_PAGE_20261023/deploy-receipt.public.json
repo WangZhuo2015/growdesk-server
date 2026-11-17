@@ -1,0 +1,31 @@
+{
+  "appliedAt": 1792773108,
+  "artifactManifestSha256": "c3e26ba1facef020573dabd32ca16dc51fcfb40193443d3ca406675c9674bc8c",
+  "launcherSha256": "dd40e9c8bc1551cadc06ea5ff7f5b850d2f2e49552e24afd3ed192e0409ec4ab",
+  "oldDropinSha256": "752ece1b334255dd090e0d2f7419d8a63fa8ca6784f10258976ec9a8eb25d23a",
+  "overrideSha256": "384af92e7b8d018034ab03b2c58f666374d1255b655b2f97c758a2624b30ab91",
+  "phase": "verified",
+  "preparedAt": 1792773106,
+  "preservedServices": {
+    "growdesk-api.service": {
+      "activeState": "active",
+      "mainPid": 3332735
+    },
+    "growdesk-mcp-api.service": {
+      "activeState": "active",
+      "mainPid": 1154404
+    },
+    "growdesk-mcp-web.service": {
+      "activeState": "active",
+      "mainPid": 1154407
+    }
+  },
+  "readiness": {
+    "/api/ai/preferences": 401,
+    "/settings": 200
+  },
+  "release": "unified-settings-web-20261023",
+  "schema": 1,
+  "sourceManifestSha256": "0f8a6a3a513310e949a865d076e05903d58753d833f51a678c9b8ebfad7dae45",
+  "status": "applied"
+}

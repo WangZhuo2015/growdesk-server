@@ -1,0 +1,139 @@
+{
+  "status": "PASS",
+  "publicAnonymousChecks": [
+    {
+      "route": "/settings",
+      "status": 200
+    },
+    {
+      "route": "/",
+      "status": 200
+    },
+    {
+      "route": "/api/ai/preferences",
+      "status": 401
+    },
+    {
+      "route": "/api/ai/chatgpt",
+      "status": 401
+    },
+    {
+      "route": "/.well-known/oauth-protected-resource/mcp",
+      "status": 200
+    },
+    {
+      "route": "/mcp",
+      "status": 401
+    },
+    {
+      "asset": "/_next/static/chunks/02agze572u40j.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/043vfftevp19a.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/0cotnyah-h6x_.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/0cz1d0mv5g_q7.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/0e79suc3fy9jc.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/0m101i9ckc9d2.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/0ol200__kly_p.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/15fj883cf8ipi.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/1_px33hh0mkqd.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/1o7olp7ypme1-.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/1we9n-4xwo_gd.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/2-o3_bo41ofbw.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/2gq3o-5dhuore.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/3093yr612azah.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/31w_kjfpaq8rx.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/3fkw4r4uv9zt0.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/3jta6jrk-jubq.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/3n6yuqbdxy7h9.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/40w3dj-cbm4lc.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    },
+    {
+      "asset": "/_next/static/chunks/turbopack-2887a57d_blte.js",
+      "status": 200,
+      "matchesNewArtifact": true
+    }
+  ],
+  "services": {
+    "baby-panel.service": "MainPID=3674944\nActiveState=active",
+    "growdesk-api.service": "MainPID=3332735\nActiveState=active",
+    "growdesk-mcp-api.service": "MainPID=1154404\nActiveState=active",
+    "growdesk-mcp-web.service": "MainPID=1154407\nActiveState=active"
+  },
+  "authenticatedProductionTests": false,
+  "productionTestDataWritten": false,
+  "release": "/home/ubuntu/growdesk/gpt-features-releases/20261023",
+  "rollback": "sudo -n python3 -B deploy/gpt-features-web.py rollback"
+}

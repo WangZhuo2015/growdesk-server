@@ -1,0 +1,23 @@
+{
+  "task": "FOOD_UI_20261102",
+  "implementationStatus": "IMPLEMENTED_NOT_REVIEWED",
+  "pullRequest": "https://github.com/WangZhuo2015/baby_panel_for_cecilia/pull/29",
+  "mergeCommit": "ecf29fb3ce0c1dabdb20c545fdc264acd44d0189",
+  "sourceCommit": "758021261d768082d048faa1bd05e75c07ae087c",
+  "deploymentStatus": "APPLIED",
+  "release": "/home/ubuntu/growdesk/food-ui-releases/20261102-446806a7fd98",
+  "webBuildId": "nbk8JMn68x8262iijWDwM",
+  "threeSourceDonorsMatchMain": true,
+  "visualReviewPassed": true,
+  "visualViewportWidths": [
+    320,
+    390,
+    768,
+    1280
+  ],
+  "unitTestsPassed": 42,
+  "protectedServicePidsUnchanged": true,
+  "publicStaticAssetsVerified": 32,
+  "productionDataWrites": false,
+  "databaseMigrations": false
+}

@@ -1,0 +1,86 @@
+{
+  "status": "PUBLIC_MCP_OAUTH_RECOVERED",
+  "time": "2026-10-20T16:22:06.479085+00:00",
+  "checks": [
+    {
+      "path": "/.well-known/oauth-authorization-server",
+      "status": 200
+    },
+    {
+      "path": "/.well-known/oauth-protected-resource/mcp",
+      "status": 200
+    },
+    {
+      "path": "/.well-known/oauth-protected-resource",
+      "status": 200
+    },
+    {
+      "path": "/mcp",
+      "method": "GET",
+      "status": 401,
+      "challenge": "Bearer resource_metadata=\"https://baby.zwang.fun/.well-known/oauth-protected-resource/mcp\""
+    },
+    {
+      "path": "/mcp",
+      "method": "POST",
+      "status": 401,
+      "challenge": "Bearer resource_metadata=\"https://baby.zwang.fun/.well-known/oauth-protected-resource/mcp\""
+    },
+    {
+      "path": "/api/mcp",
+      "method": "GET",
+      "status": 401,
+      "challenge": "Bearer resource_metadata=\"https://baby.zwang.fun/.well-known/oauth-protected-resource/mcp\""
+    },
+    {
+      "path": "/api/mcp",
+      "method": "POST",
+      "status": 401,
+      "challenge": "Bearer resource_metadata=\"https://baby.zwang.fun/.well-known/oauth-protected-resource/mcp\""
+    },
+    {
+      "path": "/oauth/authorize",
+      "status": 200,
+      "assets200": 7
+    },
+    {
+      "path": "/",
+      "status": 200,
+      "mainWeb": true
+    },
+    {
+      "base": "http://127.0.0.1:3081",
+      "path": "/health/live",
+      "status": 200
+    },
+    {
+      "base": "https://ampere.zwang.fun:8443",
+      "path": "/health/live",
+      "status": 200
+    }
+  ],
+  "services": {
+    "baby-panel.service": {
+      "pid": 218861,
+      "unchanged": true
+    },
+    "growdesk-api.service": {
+      "pid": 1752897,
+      "unchanged": true
+    },
+    "growdesk-notifications-worker.service": {
+      "pid": 1753061,
+      "unchanged": true
+    },
+    "growdesk-mcp-api.service": {
+      "active": true
+    },
+    "growdesk-mcp-web.service": {
+      "active": true
+    }
+  },
+  "authenticatedProductionToolCalls": false,
+  "release": "/home/ubuntu/growdesk/mcp-releases/20261020",
+  "goSha256": "d4c63c0b364217706553d1a71d65860f90c54a07fe778f761da042e050fbd81e",
+  "webBuildId": "Zjelgw0UTMHlentPeczU8"
+}

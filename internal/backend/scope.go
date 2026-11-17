@@ -72,6 +72,18 @@ func babyScope(ctx context.Context, q Querier, userID, babyID string, write bool
 // All family mutations (including revocations) serialize on this row. Recheck
 // authorization after acquiring the lock, including every idempotent replay.
 func lockFamily(ctx context.Context, tx pgx.Tx, familyID string) (int64, error) {
+	auth := mcpAuthFromContext(ctx)
+	if auth != nil {
+		if err := lockUser(ctx, tx, auth.principal.UserID); err != nil {
+			return 0, err
+		}
+		// Also serialize with older account-deletion handlers that update the
+		// user row before participating in the sync-state lock protocol.
+		var userID string
+		if err := tx.QueryRow(ctx, `SELECT id FROM users WHERE id=$1 FOR SHARE`, auth.principal.UserID).Scan(&userID); err != nil {
+			return 0, err
+		}
+	}
 	_, err := tx.Exec(ctx, `INSERT INTO family_sync_states(family_id,epoch,cursor,permission_version,created_at,updated_at)
         VALUES($1,$2,0,1,NOW(),NOW()) ON CONFLICT(family_id) DO NOTHING`, familyID, newID())
 	if err != nil {
@@ -79,6 +91,14 @@ func lockFamily(ctx context.Context, tx pgx.Tx, familyID string) (int64, error) 
 	}
 	var cursor int64
 	err = tx.QueryRow(ctx, `SELECT cursor FROM family_sync_states WHERE family_id=$1 FOR UPDATE`, familyID).Scan(&cursor)
+	if err != nil {
+		return 0, err
+	}
+	if auth != nil {
+		if err = revalidateMcpGrant(ctx, tx, auth); err != nil {
+			return 0, err
+		}
+	}
 	return cursor, err
 }
 

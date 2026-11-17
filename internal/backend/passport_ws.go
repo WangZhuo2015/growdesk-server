@@ -282,17 +282,22 @@ func (s *Server) processVoiceTurn(
 	}
 
 	// 1. Transcribe Audio
-	transcript, err := s.transcribePassportWav(ctx, config, wavBytes)
+	var asrResponseModel string
+	transcript, err := s.transcribePassportWav(ctx, config, wavBytes, func(model string) { asrResponseModel = model })
 	if err != nil {
 		_ = sendJSON(Object{"v": 1, "type": "error", "code": "ASR_FAILED", "message": "Voice recognition failed"})
 		return
 	}
+	asrModelInfo := nativeASRModelInfo(config, asrResponseModel)
 
 	_ = sendJSON(Object{
-		"v":      1,
-		"type":   "asr.final",
-		"turnId": turnID,
-		"text":   transcript,
+		"v":          1,
+		"type":       "asr.final",
+		"turnId":     turnID,
+		"text":       transcript,
+		"model":      asrModelInfo["model"],
+		"modelBasis": asrModelInfo["modelBasis"],
+		"asr":        asrModelInfo,
 	})
 
 	// 2. Append User Message
@@ -319,10 +324,12 @@ func (s *Server) processVoiceTurn(
 			"type":   "assistant.final",
 			"turnId": turnID,
 			"text":   agentResult.Text,
+			"llm":    nativeModelInfo(config, agentResult),
 		})
 		if sessionID != "" {
-			_, _ = s.DB.Exec(ctx, `INSERT INTO ai_messages(id, session_id, role, content, created_at) VALUES($1, $2, 'assistant', $3, NOW())`,
-				newID(), sessionID, agentResult.Text)
+			modelJSON, _ := jsonText([]Object{{"type": "llm_model", "llm": nativeModelInfo(config, agentResult)}})
+			_, _ = s.DB.Exec(ctx, `INSERT INTO ai_messages(id, session_id, role, content, tools_json, created_at) VALUES($1, $2, 'assistant', $3, $4, NOW())`,
+				newID(), sessionID, agentResult.Text, modelJSON)
 		}
 	}
 
@@ -442,9 +449,14 @@ func (s *Server) callPassportAgent(ctx context.Context, c nativeProviderConfig, 
 	}
 
 	// OpenAI-compatible call with structured tool/system prompt
-	systemPrompt := fmt.Sprintf("You are GrowDesk's private AI assistant for baby '%s'. Return JSON with 'text' and 'actions'. " +
-		"Supported entities: feeding, sleep, diaper, food, supplement, growth. Operation must be 'create'. " +
+	systemPrompt := fmt.Sprintf("You are GrowDesk's private AI assistant for baby '%s'. Return JSON with 'text' and 'actions'. "+
+		"Supported entities: feeding, sleep, diaper, food, supplement, growth. Operation must be 'create'. "+
 		"Actions are proposals only. Never claim database write has finished.", babyName)
+	if c.Mode == "openai" {
+		input := append([]Object{}, history...)
+		input = append(input, Object{"role": "user", "content": userMessage})
+		return callNativeResponses(ctx, c, systemPrompt, input, nil)
+	}
 
 	var messages []Object
 	messages = append(messages, Object{"role": "system", "content": systemPrompt})
@@ -499,10 +511,15 @@ func (s *Server) callPassportAgent(ctx context.Context, c nativeProviderConfig, 
 		return nativeAIResult{}, errors.New("no completion choices")
 	}
 	content := text(obj(obj(choices[0])["message"])["content"])
-	return parseNativeAssistant(content)
+	result, err := parseNativeAssistant(content)
+	result.Model = text(objResp["model"])
+	if result.Model == "" {
+		result.Model = c.Model
+	}
+	return result, err
 }
 
-func (s *Server) transcribePassportWav(ctx context.Context, c nativeProviderConfig, wavBytes []byte) (string, error) {
+func (s *Server) transcribePassportWav(ctx context.Context, c nativeProviderConfig, wavBytes []byte, onModel func(string)) (string, error) {
 	if c.Mode == "fixture" {
 		fixtureText := os.Getenv("GROWDESK_ASR_FIXTURE_TEXT")
 		if fixtureText == "" {
@@ -512,7 +529,7 @@ func (s *Server) transcribePassportWav(ctx context.Context, c nativeProviderConf
 	}
 
 	// Real OpenAI-compatible transcription
-	endpoint := strings.TrimSuffix(c.Endpoint, "/chat/completions") + "/audio/transcriptions"
+	endpoint := nativeAudioEndpoint(c, "/audio/transcriptions")
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
 
@@ -523,7 +540,7 @@ func (s *Server) transcribePassportWav(ctx context.Context, c nativeProviderConf
 	if _, err := part.Write(wavBytes); err != nil {
 		return "", err
 	}
-	_ = writer.WriteField("model", c.ASRModel)
+	_ = writer.WriteField("model", text(nativeASRModelInfo(c, "")["model"]))
 	_ = writer.WriteField("response_format", "json")
 	_ = writer.Close()
 
@@ -555,6 +572,9 @@ func (s *Server) transcribePassportWav(ctx context.Context, c nativeProviderConf
 	if transcript == "" {
 		return "", errors.New("empty transcription")
 	}
+	if onModel != nil {
+		onModel(text(result["model"]))
+	}
 	return transcript, nil
 }
 
@@ -566,10 +586,14 @@ func (s *Server) streamTTS(
 	sendBinary func([]byte) error,
 ) {
 	sampleRate := 24000
+	ttsModelInfo := nativeTTSModelInfo(c)
 	_ = sendJSON(Object{
-		"v":      1,
-		"type":   "tts.start",
-		"turnId": turnID,
+		"v":          1,
+		"type":       "tts.start",
+		"turnId":     turnID,
+		"model":      ttsModelInfo["model"],
+		"provider":   ttsModelInfo["provider"],
+		"modelBasis": ttsModelInfo["modelBasis"],
 		"audioFormat": Object{
 			"codec":      "pcm_s16le",
 			"sampleRate": sampleRate,
@@ -583,9 +607,9 @@ func (s *Server) streamTTS(
 		pcmData := make([]byte, sampleRate*2/10) // 100ms of 16-bit mono
 		pcmSource = io.NopCloser(bytes.NewReader(pcmData))
 	} else {
-		endpoint := strings.TrimSuffix(c.Endpoint, "/chat/completions") + "/audio/speech"
+		endpoint := nativeAudioEndpoint(c, "/audio/speech")
 		payload := Object{
-			"model":           "tts-1",
+			"model":           ttsModelInfo["model"],
 			"input":           textToSpeak,
 			"voice":           "alloy",
 			"response_format": "pcm", // 24kHz 16-bit mono little-endian

@@ -137,6 +137,17 @@ func (s *Server) getRecordSnapshot(ctx context.Context,r *Request)(Result,error)
 func (s *Server) restoreRecordSnapshot(ctx context.Context,r *Request)(Result,error){
 	return s.snapshotMutation(ctx,r,func(tx pgx.Tx,scope Scope,cursor int64)(Result,error){
 		id:=r.Params["snapshotId"];if id==""{id=text(r.Body["snapshotId"])}
+		key:=r.HTTP.Header.Get("Idempotency-Key")
+		requestHash,err:=snapshotHash(Object{"operation":"restore_snapshot","familyId":scope.FamilyID,"babyId":scope.BabyID,"snapshotId":id,"entityType":text(r.Body["entityType"])});if err!=nil{return Result{},err}
+		if key!=""{
+			receipt,lookupErr:=one(ctx,tx,`SELECT to_jsonb(i) FROM idempotency_receipts i WHERE actor_id=$1 AND scope_id=$2 AND command_id=$3`,r.Principal.UserID,scope.FamilyID,key)
+			if lookupErr==nil{
+				if strings.TrimSpace(text(receipt["request_hash"]))!=requestHash{return Result{},reusedKey(key)}
+				response:=obj(receipt["response_body"]);if response==nil{return Result{},apiError(500,"INVALID_RECEIPT","Stored restore receipt has no result")}
+				return ok(response)
+			}
+			if !errors.Is(lookupErr,pgx.ErrNoRows){return Result{},lookupErr}
+		}
 		where:="family_id=$1 AND baby_id=$2";args:=[]any{scope.FamilyID,scope.BabyID}
 		if id!=""{args=append(args,id);where+=" AND id=$3"}else{
 			where+=" AND action='delete' AND restored=false"
@@ -181,6 +192,12 @@ func (s *Server) restoreRecordSnapshot(ctx context.Context,r *Request)(Result,er
 		}
 		if err=publishSnapshotChange(ctx,tx,scope,kind,targetID,id,cursor+1,version,true);err!=nil{return Result{},err}
 		if _,err=tx.Exec(ctx,"UPDATE record_snapshots SET restored=true,restored_at=NOW() WHERE id=$1",id);err!=nil{return Result{},err}
-		return ok(Object{"success":true,"snapshotId":id,"restoredId":targetID,"entityType":kind,"version":strconv.FormatInt(version,10)})
+		response:=Object{"success":true,"snapshotId":id,"restoredId":targetID,"entityType":kind,"version":strconv.FormatInt(version,10)}
+		if key!=""{
+			raw,err:=jsonText(response);if err!=nil{return Result{},err}
+			if _,err=tx.Exec(ctx,`INSERT INTO idempotency_receipts(actor_id,scope_id,command_id,request_hash,result_code,response_body,completed_at)
+				VALUES($1,$2,$3,$4,200,$5::jsonb,NOW())`,r.Principal.UserID,scope.FamilyID,key,requestHash,raw);err!=nil{return Result{},err}
+		}
+		return ok(response)
 	})
 }

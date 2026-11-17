@@ -1,0 +1,486 @@
+--- before/app/(main)/settings/page.tsx
++++ after/app/(main)/settings/page.tsx
+@@ -0,0 +1,75 @@
++"use client";
++
++import { useEffect } from "react";
++import { ChatGPTPlanControls } from "@/components/ui/ChatGPTPlanControls";
++import { ThemeToggle } from "@/components/ui/ThemeToggle";
++import { useBabyStore } from "@/stores/useBabyStore";
++
++const settingsLinks = [
++  { href: "/family", label: "家庭成员", description: "管理家庭成员与共享" },
++  { href: "/notifications", label: "通知", description: "查看提醒与通知记录" },
++  { href: "/family/passport", label: "家庭 Passport", description: "管理语音设备与连接授权" },
++];
++
++export default function SettingsPage() {
++  const user = useBabyStore((state) => state.user);
++  const authLoading = useBabyStore((state) => state.authLoading);
++  const fetchUser = useBabyStore((state) => state.fetchUser);
++
++  useEffect(() => {
++    void fetchUser();
++  }, [fetchUser]);
++
++  return (
++    <div className="mx-auto w-full max-w-4xl px-4 pt-safe-6 pb-36 sm:px-6 workbench:pb-12">
++      <header className="mb-6 flex items-center justify-between gap-4">
++        <div>
++          <p className="text-xs font-medium text-primary">账号与偏好</p>
++          <h1 className="mt-1 text-2xl font-bold text-text-primary">设置</h1>
++        </div>
++        <div className="flex items-center gap-2 rounded-xl border border-primary/15 bg-card px-3 py-2">
++          <span className="text-xs text-text-secondary">外观</span>
++          <ThemeToggle />
++        </div>
++      </header>
++
++      {authLoading ? (
++        <p role="status" className="mb-5 rounded-xl border border-primary/15 bg-card p-3 text-sm text-text-secondary">
++          正在恢复登录状态…
++        </p>
++      ) : !user ? (
++        <section aria-label="登录提示" className="mb-5 rounded-2xl border border-amber-300/70 bg-amber-50 p-4 text-sm text-amber-950 dark:border-amber-800/60 dark:bg-amber-950/30 dark:text-amber-100">
++          <h2 className="font-semibold">登录后管理 AI 模型设置</h2>
++          <p className="mt-1">模型偏好按当前账号保存。登录后即可连接 ChatGPT 并编辑各项 AI 功能。</p>
++          <div className="mt-3 flex flex-wrap gap-3">
++            <a href="/login" className="rounded-lg bg-primary px-3 py-2 font-semibold text-white">登录</a>
++            <a href="/register" className="rounded-lg border border-primary/25 px-3 py-2 font-semibold text-primary">注册账号</a>
++          </div>
++        </section>
++      ) : (
++        <p role="status" className="mb-5 text-xs text-text-muted">模型偏好会保存到当前账号。</p>
++      )}
++
++      <section id="ai-models" aria-labelledby="ai-models-title" className="scroll-mt-5 rounded-2xl border border-primary/15 bg-card p-4 shadow-soft sm:p-5">
++        <div className="mb-4">
++          <p className="text-xs font-semibold text-primary">模型与账号</p>
++          <h2 id="ai-models-title" className="mt-1 text-lg font-bold text-text-primary">AI 模型设置</h2>
++          <p className="mt-1 text-sm text-text-secondary">聊天模型、ChatGPT 账号和各项 AI 功能都在这里配置。</p>
++        </div>
++        <ChatGPTPlanControls disabled={authLoading || !user} />
++      </section>
++
++      <section aria-label="其他设置入口" className="mt-5 rounded-2xl border border-primary/15 bg-card p-4 shadow-soft sm:p-5">
++        <h2 className="text-base font-bold text-text-primary">家庭与通知</h2>
++        <div className="mt-3 grid gap-2 sm:grid-cols-3">
++          {settingsLinks.map((item) => (
++            <a key={item.href} href={item.href} className="rounded-xl border border-primary/10 p-3 transition-colors hover:border-primary/30 hover:bg-primary/5">
++              <span className="block text-sm font-semibold text-text-primary">{item.label}</span>
++              <span className="mt-1 block text-xs text-text-muted">{item.description}</span>
++            </a>
++          ))}
++        </div>
++      </section>
++    </div>
++  );
++}
+--- before/components/ui/ChatGPTPlanControls.tsx
++++ after/components/ui/ChatGPTPlanControls.tsx
+@@ -47,16 +47,21 @@
+   return value;
+ }
+ 
+-type ChatGPTPlanControlsProps = { disabled: boolean; onReadinessChange: (state: ChatControlReadiness) => void };
+-
+-export function ChatGPTPlanControls(props: ChatGPTPlanControlsProps) {
++type ChatGPTPlanControlsProps = {
++  disabled: boolean;
++  presentation?: "settings" | "compact";
++  onReadinessChange?: (state: ChatControlReadiness) => void;
++  onClose?: () => void;
++};
++
++export function ChatGPTPlanControls({ presentation = "settings", ...props }: ChatGPTPlanControlsProps) {
+   const userId = useBabyStore(state => typeof state.user?.id === "string" ? state.user.id : null);
+   useEffect(() => { installLlmPreferenceLogoutCleanup(useBabyStore); }, []);
+   const identityKey = userId === null ? "anonymous-user" : `authenticated-user:${userId}`;
+-  return <ChatGPTPlanControlsForUser key={identityKey} {...props} userId={userId} />;
++  return <ChatGPTPlanControlsForUser key={identityKey} {...props} presentation={presentation} userId={userId} />;
+ }
+ 
+-function ChatGPTPlanControlsForUser({ disabled, onReadinessChange, userId }: ChatGPTPlanControlsProps & { userId: string | null }) {
++function ChatGPTPlanControlsForUser({ disabled, onReadinessChange, onClose, presentation, userId }: ChatGPTPlanControlsProps & { presentation: "settings" | "compact"; userId: string | null }) {
+   const [profiles, setProfiles] = useState<Profile[]>([]);
+   const [chatStatusLoaded, setChatStatusLoaded] = useState(false);
+   const [profileId, setProfileId] = useState("");
+@@ -140,7 +145,7 @@
+       .then(data => {
+         if (controller.signal.aborted || generation !== preferenceGeneration.current) return;
+         setProfiles(data.profiles);
+-        if (selectedSourceRef.current === "chatgpt" && !profileIdRef.current) {
++        if (!profileIdRef.current) {
+           const connected = data.profiles.find(item => item.connected && item.sharing) || data.profiles[0];
+           if (connected) { setProfileId(connected.id); profileIdRef.current = connected.id; }
+         }
+@@ -282,15 +287,15 @@
+ 
+   useEffect(() => {
+     if (!preferenceLoaded) {
+-      changeRef.current({ ready: false, message: "正在加载模型配置…" });
++      changeRef.current?.({ ready: false, message: "正在加载模型配置…" });
+       return;
+     }
+     if (preferenceError) {
+-      changeRef.current({ ready: false, message: `模型配置不可用：${preferenceError}` });
++      changeRef.current?.({ ready: false, message: `模型配置不可用：${preferenceError}` });
+       return;
+     }
+     if (savingPreference) {
+-      changeRef.current({ ready: false, message: "正在保存模型配置…" });
++      changeRef.current?.({ ready: false, message: "正在保存模型配置…" });
+       return;
+     }
+     if (selectedSource === "api") {
+@@ -299,19 +304,19 @@
+       const isUntouchedDefault = !preferenceSelection && apiProfileId === defaultApiProfileId && modelId === defaultApiModel;
+       const matchesSaved = preferenceSelection?.source === "api" && preferenceSelection.profileId === apiProfileId && preferenceSelection.modelId === modelId;
+       if (!profile?.available || !availableModels.includes(modelId) || !(isUntouchedDefault || matchesSaved)) {
+-        changeRef.current({ ready: false, message: profile ? "请保存一个可用的 API profile 和模型" : "没有可用的 API profile" });
++        changeRef.current?.({ ready: false, message: profile ? "请保存一个可用的 API 配置和模型" : "没有可用的 API 配置" });
+         return;
+       }
+-      changeRef.current({ ready: true });
++      changeRef.current?.({ ready: true });
+       return;
+     }
+     const chatProfile = profiles.find(item => item.id === profileId);
+     const matchesSaved = preferenceSelection?.source === "chatgpt" && preferenceSelection.profileId === profileId && preferenceSelection.modelId === modelId;
+     if (!chatStatusLoaded || !chatProfile?.connected || !chatProfile.sharing || !modelId || !matchesSaved) {
+-      changeRef.current({ ready: false, message: "请连接 ChatGPT 并保存可用模型" });
+-      return;
+-    }
+-    changeRef.current({ ready: true });
++      changeRef.current?.({ ready: false, message: "请连接 ChatGPT 并保存可用模型" });
++      return;
++    }
++    changeRef.current?.({ ready: true });
+   }, [preferenceLoaded, preferenceError, savingPreference, selectedSource, apiProfiles, apiProfileId, modelId, preferenceSelection, defaultApiProfileId, defaultApiModel, profiles, profileId, chatStatusLoaded, loadingModels, models]);
+ 
+   useEffect(() => {
+@@ -407,64 +412,95 @@
+     }
+   }
+ 
+-  return <div className="flex flex-col gap-2">
+-  <details className="rounded-xl border border-primary/15 p-2 text-xs" aria-label="ChatGPT 订阅与模型">
+-    <summary className="cursor-pointer font-medium">{selectedSource === "chatgpt" ? "聊天使用 ChatGPT 套餐" : "聊天模型来源与 ChatGPT 订阅"}</summary>
+-    <div className="mt-2 flex flex-col gap-2">
+-      <label className="flex items-center gap-2">模型来源
+-        <select aria-label="聊天模型来源" className="min-w-0 flex-1 rounded border p-1 bg-card" disabled={disabled || !preferenceLoaded} value={selectedSource} onChange={event => chooseSource(event.target.value as "api" | "chatgpt")}>
+-          <option value="api">API profile</option>
+-          <option value="chatgpt">ChatGPT 套餐</option>
+-        </select>
+-      </label>
+-      {selectedSource === "api" ? <>
+-        <label className="flex items-center gap-2">API profile
+-          <select aria-label="API profile" className="min-w-0 flex-1 rounded border p-1 bg-card" disabled={disabled || !preferenceLoaded} value={apiProfileId} onChange={event => chooseApiProfile(event.target.value)}>
+-            <option value="">请选择 profile</option>
+-            {apiProfiles.map(profile => <option key={profile.id} value={profile.id} disabled={!profile.available}>{profile.name} · {profile.provider}{profile.available ? "" : "（不可用）"}</option>)}
++  const selectedApiProfile = apiProfiles.find(item => item.id === apiProfileId);
++  const selectedChatProfile = profiles.find(item => item.id === profileId);
++  const currentModelSource = selectedSource === "chatgpt"
++    ? `ChatGPT 套餐${selectedChatProfile ? ` · ${selectedChatProfile.email || selectedChatProfile.name}` : ""}`
++    : selectedApiProfile?.name || "API 配置";
++
++  if (presentation === "compact") {
++    return <div aria-label="聊天模型状态与设置" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/15 px-2.5 py-2 text-xs">
++      <p role="status" aria-label="当前聊天模型" className="min-w-0 truncate text-text-secondary">
++        当前模型：{currentModelSource} · {modelId || (preferenceLoaded ? "未选择模型" : "正在读取模型…")}
++      </p>
++      <a href="/settings#ai-models" onClick={() => onClose?.()} className="shrink-0 font-medium text-primary underline underline-offset-2">模型设置</a>
++    </div>;
++  }
++
++  return <div className="flex flex-col gap-3">
++    <section className="rounded-xl border border-primary/15 p-3 text-xs" aria-label="ChatGPT 订阅与模型">
++      <div className="mb-2">
++        <h3 className="font-semibold text-sm">聊天模型</h3>
++        <p className="text-text-muted">选择对话使用的模型来源与模型。</p>
++      </div>
++      <div className="flex flex-col gap-2">
++        <label className="flex items-center gap-2">模型来源
++          <select aria-label="聊天模型来源" className="min-w-0 flex-1 rounded border p-1 bg-card" disabled={disabled || !preferenceLoaded} value={selectedSource} onChange={event => chooseSource(event.target.value as "api" | "chatgpt")}>
++            <option value="api">API 配置</option>
++            <option value="chatgpt">ChatGPT 套餐</option>
+           </select>
+         </label>
+-        <label className="flex items-center gap-2">模型
+-          <select aria-label="API 模型" className="min-w-0 flex-1 rounded border p-1 bg-card" disabled={disabled || !apiProfiles.some(item => item.id === apiProfileId)} value={modelId} onChange={event => chooseModel(event.target.value)}>
+-            {apiProfiles.filter(item => item.id === apiProfileId).flatMap(profile => {
+-              return [...new Set([profile.textModel, profile.visionModel].filter(Boolean))]
+-                .map(id => <option key={id} value={id}>{id} · {id === profile.visionModel ? "文本与图片" : "文本"}</option>);
+-            })}
++        {selectedSource === "api" ? <>
++          <label className="flex items-center gap-2">API 配置
++            <select aria-label="API 配置" className="min-w-0 flex-1 rounded border p-1 bg-card" disabled={disabled || !preferenceLoaded} value={apiProfileId} onChange={event => chooseApiProfile(event.target.value)}>
++              <option value="">请选择配置</option>
++              {apiProfiles.map(profile => <option key={profile.id} value={profile.id} disabled={!profile.available}>{profile.name} · {profile.provider}{profile.available ? "" : "（不可用）"}</option>)}
++            </select>
++          </label>
++          <label className="flex items-center gap-2">模型
++            <select aria-label="API 模型" className="min-w-0 flex-1 rounded border p-1 bg-card" disabled={disabled || !apiProfiles.some(item => item.id === apiProfileId)} value={modelId} onChange={event => chooseModel(event.target.value)}>
++              {apiProfiles.filter(item => item.id === apiProfileId).flatMap(profile => {
++                return [...new Set([profile.textModel, profile.visionModel].filter(Boolean))]
++                  .map(id => <option key={id} value={id}>{id} · {id === profile.visionModel ? "文本与图片" : "文本"}</option>);
++              })}
++            </select>
++          </label>
++          {apiProfiles.some(item => item.id === apiProfileId && item.textModel !== item.visionModel && modelId === item.textModel) &&
++            <p role="status" className="text-amber-700">当前使用文本模型；提问图片前，请切换为此配置的视觉模型。</p>}
++        </> : <label className="flex items-center gap-2">ChatGPT 模型
++          <select aria-label="ChatGPT 模型" className="min-w-0 flex-1 rounded border p-1 bg-card" disabled={disabled || (!models.length && !modelId)} value={modelId} onChange={event => chooseModel(event.target.value)}>
++            {modelId && !models.some(model => model.id === modelId) && <option value={modelId}>{modelId}{loadingModels ? " · 后台读取中" : " · 已保存模型"}</option>}
++            {!models.length && !modelId && <option value="">{loadingModels ? "读取可用模型…" : "请连接账号或刷新授权"}</option>}
++            {models.map(model => <option key={model.id} value={model.id}>{model.name}{model.input?.includes("image") ? " · 支持图片" : " · 仅文本"}</option>)}
+           </select>
+-        </label>
+-        {apiProfiles.some(item => item.id === apiProfileId && item.textModel !== item.visionModel && modelId === item.textModel) &&
+-          <p role="status" className="text-amber-700">当前是文本模型；图片提问前请切换到该 profile 的视觉模型。</p>}
+-      </> : <>
++        </label>}
++      </div>
++      {usingCachedPreferences && <p role="status" className="mt-2">已恢复本机缓存选择，正在后台刷新。</p>}
++      {userId && preferenceLoadError && <p role={usingCachedPreferences ? "status" : "alert"} className="mt-2">模型配置刷新失败：{preferenceLoadError}</p>}
++      {preferenceMessage && <p role={preferenceError ? "alert" : "status"} className="mt-2">{preferenceMessage}</p>}
++      {message && <p role="status" className="mt-2">{message}</p>}
++    </section>
++
++    <section className="rounded-xl border border-primary/15 p-3 text-xs" aria-label="ChatGPT 账号与套餐">
++      <div className="mb-2">
++        <h3 className="font-semibold text-sm">ChatGPT 账号与套餐</h3>
++        <p className="text-text-muted">连接或管理账号，也可查看套餐用量。</p>
++      </div>
++      <div className="flex flex-col gap-2">
+         <label className="flex items-center gap-2">ChatGPT 账号
+-          <select aria-label="ChatGPT 账号" className="min-w-0 flex-1 rounded border p-1 bg-card" disabled={disabled || busy} value={profileId} onChange={event => { selectionRevision.current += 1; chatSelectionPending.current = true; profileIdRef.current = event.target.value; setProfileId(event.target.value); setModelId(""); modelIdRef.current = ""; }}>
++          <select aria-label="ChatGPT 账号" className="min-w-0 flex-1 rounded border p-1 bg-card" disabled={disabled || busy} value={profileId} onChange={event => {
++            selectionRevision.current += 1;
++            chatSelectionPending.current = selectedSource === "chatgpt";
++            profileIdRef.current = event.target.value;
++            setProfileId(event.target.value);
++            if (selectedSource === "chatgpt") { setModelId(""); modelIdRef.current = ""; }
++          }}>
+             <option value="">请选择账号</option>
+             {profiles.map(profile => <option key={profile.id} value={profile.id}>{profile.email || profile.name}{profile.connected && profile.sharing ? "" : "（需授权）"}</option>)}
+           </select>
+         </label>
+-        <label className="flex items-center gap-2">模型
+-        <select aria-label="ChatGPT 模型" className="min-w-0 flex-1 rounded border p-1 bg-card" disabled={disabled || (!models.length && !modelId)} value={modelId} onChange={event => chooseModel(event.target.value)}>
+-          {modelId && !models.some(model => model.id === modelId) && <option value={modelId}>{modelId}{loadingModels ? " · 后台读取中" : " · 已保存模型"}</option>}
+-          {!models.length && !modelId && <option value="">{loadingModels ? "读取可用模型…" : "请连接账号或刷新授权"}</option>}
+-          {models.map(model => <option key={model.id} value={model.id}>{model.name}{model.input?.includes("image") ? " · 支持图片" : " · 仅文本"}</option>)}
+-        </select>
+-        </label>
+-      </>}
+-      <div className="flex flex-wrap items-center gap-2">
+-        <button type="button" className="rounded border px-2 py-1" disabled={disabled || busy} onClick={() => { void connect(); }}>Continue with ChatGPT</button>
+-        {profileId && <><button type="button" disabled={disabled || busy} onClick={() => { void connect(true); }}>重新授权</button><button type="button" disabled={disabled || busy} onClick={() => { void disconnect(); }}>断开连接</button></>}
+-        <a className="underline" href="https://chatgpt.com/#settings/Usage" target="_blank" rel="noopener noreferrer">管理 ChatGPT 用量</a>
++        <div className="flex flex-wrap items-center gap-2">
++          <button type="button" className="rounded border px-2 py-1" disabled={disabled || busy} onClick={() => { void connect(); }}>连接 ChatGPT</button>
++          {profileId && <><button type="button" disabled={disabled || busy} onClick={() => { void connect(true); }}>重新授权</button><button type="button" disabled={disabled || busy} onClick={() => { void disconnect(); }}>断开连接</button></>}
++          <a className="underline" href="https://chatgpt.com/#settings/Usage" target="_blank" rel="noopener noreferrer">管理 ChatGPT 用量</a>
++        </div>
++        {attempt && <div>
++          <p>远程访问时，先在自己的电脑上通过 SSH 转发授权端口 <code>{attempt.callback_port}</code>，再打开授权。具体方法见项目的 ChatGPT 接入文档。</p>
++          <a className="underline" href={attempt.authorization_url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">打开 ChatGPT 授权</a>
++        </div>}
++        {selectedSource === "chatgpt" && profileId && <p>相关宝宝资料会发送至 OpenAI，使用你授权的 ChatGPT 套餐额度。</p>}
+       </div>
+-      {attempt && <div>
+-        <p>远程访问时，先在自己的电脑上通过 SSH 转发授权端口 <code>{attempt.callback_port}</code>，再打开授权。具体方法见项目的 ChatGPT 接入文档。</p>
+-        <a className="underline" href={attempt.authorization_url} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer">打开 ChatGPT 授权</a>
+-      </div>}
+-      {usingCachedPreferences && <p role="status">已恢复本机缓存选择，正在后台刷新。</p>}
+-      {preferenceLoadError && <p role={usingCachedPreferences ? "status" : "alert"}>模型配置刷新失败：{preferenceLoadError}</p>}
+-      {preferenceMessage && <p role={preferenceError ? "alert" : "status"}>{preferenceMessage}</p>}
+-      {message && <p role="status">{message}</p>}
+-      {selectedSource === "chatgpt" && profileId && <p>相关宝宝资料会发送至 OpenAI，使用你授权的 ChatGPT 套餐额度。</p>}
+-    </div>
+-  </details>
+-  <LlmFeaturePreferences disabled={disabled || !preferenceLoaded} userId={userId} />
++    </section>
++    <LlmFeaturePreferences disabled={disabled || !preferenceLoaded} userId={userId} />
+   </div>;
+ }
+--- before/components/ui/LlmFeaturePreferences.tsx
++++ after/components/ui/LlmFeaturePreferences.tsx
+@@ -251,32 +251,35 @@
+   }
+ 
+   const canShowRows = profiles.length > 0 || !loading;
+-  return <details className="rounded-xl border border-primary/15 p-2 text-xs" aria-label="其他功能的模型配置">
+-    <summary className="cursor-pointer font-medium">其他功能的模型配置</summary>
+-    <div className="mt-2 flex flex-col gap-2">
++  return <section className="rounded-xl border border-primary/15 p-3 text-xs" aria-label="其他功能的模型配置">
++    <div className="mb-2">
++      <h3 className="font-semibold text-sm">其他 AI 功能的模型</h3>
++      <p className="text-text-muted">每项功能可单独选择 API 配置并保存模型。</p>
++    </div>
++    <div className="flex flex-col gap-2">
+       {!canShowRows && <p role="status">正在读取模型配置…</p>}
+-      {loadError && canShowRows && <p role={profiles.length ? "status" : "alert"} className="text-red-700">模型配置刷新失败：{loadError}{profiles.length ? "，当前显示已保存的本机缓存" : ""}</p>}
++      {userId && loadError && canShowRows && <p role={profiles.length ? "status" : "alert"} className="text-red-700">模型配置刷新失败：{loadError}{profiles.length ? "，当前显示已保存的本机缓存" : ""}</p>}
+       {canShowRows && <>
+         {FEATURE_ROWS.map((row) => {
+           const draft = drafts[row.id];
+           const profile = profiles.find((item) => item.id === draft?.profileId);
+           const isSaved = Boolean(saved[row.id] && saved[row.id]?.profileId === draft?.profileId && saved[row.id]?.modelId === draft?.modelId);
+-          return <section key={row.id} className="rounded-lg border border-primary/10 p-2">
++          return <section key={row.id} aria-label={row.label} className="rounded-lg border border-primary/10 p-2">
+             <div className="flex flex-wrap items-center justify-between gap-2">
+               <strong>{row.label}{row.vision ? " · 视觉模型" : " · 文本模型"}</strong>
+               <span className="text-text-muted">{messages[row.id] || (isSaved ? "已保存" : usingCache ? "使用缓存配置" : "使用默认配置，尚未单独保存")}</span>
+             </div>
+             <div className="mt-2 flex flex-wrap items-center gap-2">
+-              <label className="flex min-w-[12rem] flex-1 items-center gap-1">API profile
+-                <select aria-label={`${row.label} API profile`} className="min-w-0 flex-1 rounded border p-1 bg-card" disabled={disabled || availableProfiles.length === 0} value={draft?.profileId || ""} onChange={(event) => changeProfile(row.id, event.target.value, row.vision)}>
+-                  <option value="">请选择 profile</option>
++              <label className="flex min-w-[12rem] flex-1 items-center gap-1">API 配置
++                <select aria-label={`${row.label} API 配置`} className="min-w-0 flex-1 rounded border p-1 bg-card" disabled={disabled || availableProfiles.length === 0} value={draft?.profileId || ""} onChange={(event) => changeProfile(row.id, event.target.value, row.vision)}>
++                  <option value="">请选择配置</option>
+                   {profiles.map((item) => <option key={item.id} value={item.id} disabled={!item.available}>{item.name} · {item.provider}{item.available ? "" : "（不可用）"}</option>)}
+                 </select>
+               </label>
+               <label className="flex min-w-[12rem] flex-1 items-center gap-1">模型
+                 <select aria-label={`${row.label} 模型`} className="min-w-0 flex-1 rounded border p-1 bg-card" disabled={disabled || !profile?.available} value={draft?.modelId || ""} onChange={(event) => updateDraft(row.id, { feature: row.id, source: "api", profileId: profile!.id, modelId: event.target.value })}>
+                   {draft?.modelId && <option value={draft.modelId}>{draft.modelId}</option>}
+-                  {!draft?.modelId && <option value="">该 profile 没有可用模型</option>}
++                  {!draft?.modelId && <option value="">此配置没有可用模型</option>}
+                 </select>
+               </label>
+               <button type="button" className="rounded border px-2 py-1" disabled={disabled || !draft || (isSaved && !saving[row.id])} onClick={() => { void save(row.id); }}>{saving[row.id] ? "保存中…" : "保存"}</button>
+@@ -287,7 +290,7 @@
+         <p className="rounded-lg bg-primary/5 p-2 text-text-muted">搜索当前不调用 LLM；不提供搜索模型选择。</p>
+       </>}
+     </div>
+-  </details>;
++  </section>;
+ }
+ 
+ export function LlmFeaturePreferences({ disabled = false, userId }: { disabled?: boolean; userId: string | null }) {
+--- before/components/ui/QuickAiModal.tsx
++++ after/components/ui/QuickAiModal.tsx
+@@ -1978,8 +1978,7 @@
+                   <div aria-hidden className="absolute left-0 right-0 top-full h-[40vh] bg-card pointer-events-none" />
+                 )}
+                 
+-                <ChatGPTPlanControls disabled={loading} onReadinessChange={setChatReadiness} />
+-                {!chatReadiness.ready && <p role="status" className="text-[11px] text-amber-700">{chatReadiness.message || "模型配置不可用，暂时不能发送"}</p>}
++                <ChatGPTPlanControls presentation="compact" disabled={loading} onReadinessChange={setChatReadiness} onClose={onClose} />
+                 {selectedImages.length > 0 && (
+                   <div className="flex items-center gap-2 overflow-x-auto py-1 px-1 max-w-full animate-fade-in no-scrollbar">
+                     <span className="text-[11px] font-bold text-primary px-2.5 py-1.5 rounded-xl bg-primary-light/60 shrink-0 flex items-center gap-1.5 border border-primary/20">
+--- before/components/navigation/DesktopSidebar.tsx
++++ after/components/navigation/DesktopSidebar.tsx
+@@ -23,6 +23,7 @@
+   HelpCircle,
+   Key,
+   Bot,
++  Settings,
+ } from "lucide-react";
+ import { useBabyStore } from "@/stores/useBabyStore";
+ import { calculateAge } from "@/lib/age";
+@@ -37,6 +38,7 @@
+ 
+ const mainNavItems = [
+   { path: "/", label: "今日看板", icon: Home },
++  { path: "/settings", label: "设置", icon: Settings },
+   { path: "/daily-summary", label: "每日统计与AI解读", icon: FileText },
+   { path: "/dashboard", label: "奶量与照护趋势", icon: TrendingUp },
+   { path: "/growth", label: "WHO 生长曲线", icon: TrendingUp },
+@@ -131,7 +133,7 @@
+       </div>
+ 
+       {/* 3. Main Navigation List */}
+-      <div className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-1">
++      <nav aria-label="主导航" className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-1">
+         {mainNavItems.map((item) => {
+           const Icon = item.icon;
+           const active = isActive(item.path);
+@@ -140,6 +142,7 @@
+               key={item.path}
+               href={item.path}
+               prefetch={true}
++              aria-current={active ? "page" : undefined}
+               className={`flex items-center gap-3 px-3.5 py-3 rounded-2xl min-h-[46px] transition-all duration-150 btn-press cursor-pointer ${
+                 active
+                   ? "bg-primary text-white font-bold shadow-sm shadow-primary/25"
+@@ -151,7 +154,7 @@
+             </Link>
+           );
+         })}
+-      </div>
++      </nav>
+ 
+       {/* 4. Bottom AI Assistant & Theme Toggle Area */}
+       <div className="p-3.5 border-t border-primary/10 space-y-2 bg-gradient-to-t from-primary-light/20 to-transparent">
+--- before/components/navigation/BottomNav.tsx
++++ after/components/navigation/BottomNav.tsx
+@@ -2,7 +2,7 @@
+ 
+ import Link from "next/link";
+ import { usePathname } from "next/navigation";
+-import { Home, TrendingUp, UtensilsCrossed, ShieldCheck, Sparkles } from "lucide-react";
++import { Home, TrendingUp, UtensilsCrossed, ShieldCheck, Sparkles, Settings } from "lucide-react";
+ import { openQuickAI } from "@/lib/quickai-bus";
+ 
+ const leftNavItems = [
+@@ -13,6 +13,7 @@
+ const rightNavItems = [
+   { path: "/food", label: "辅食", icon: UtensilsCrossed },
+   { path: "/health/vaccines", label: "健康", icon: ShieldCheck },
++  { path: "/settings", label: "设置", icon: Settings },
+ ];
+ 
+ export function BottomNav() {
+@@ -24,8 +25,8 @@
+   };
+ 
+   return (
+-    <nav className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md workbench:hidden bg-white/95 dark:bg-card/95 backdrop-blur-xl border-t border-primary-soft/40 dark:border-white/10 z-50 pb-[max(8px,env(safe-area-inset-bottom,0px))]">
+-      <div className="grid grid-cols-5 items-end justify-items-center px-1 pt-1.5 pb-0.5">
++    <nav aria-label="主导航" className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-md workbench:hidden bg-white/95 dark:bg-card/95 backdrop-blur-xl border-t border-primary-soft/40 dark:border-white/10 z-50 pb-[max(8px,env(safe-area-inset-bottom,0px))]">
++      <div className="grid grid-cols-6 items-end justify-items-center px-1 pt-1.5 pb-0.5">
+         {/* 左侧导航项 */}
+         {leftNavItems.map((item) => {
+           const Icon = item.icon;
+@@ -35,7 +36,8 @@
+               key={item.path}
+               href={item.path}
+               prefetch={true}
+-              className={`flex flex-col items-center justify-center gap-0.5 w-full py-1 rounded-2xl transition-all duration-200 btn-spring cursor-pointer ${
++              aria-current={active ? "page" : undefined}
++              className={`flex min-w-0 min-h-[44px] flex-col items-center justify-center gap-0.5 w-full py-1 rounded-2xl transition-all duration-200 btn-spring cursor-pointer ${
+                 active ? "text-primary font-bold scale-105" : "text-text-muted hover:text-text-secondary"
+               }`}
+             >
+@@ -49,13 +51,13 @@
+           );
+         })}
+ 
+-        {/* 中央 AI 入口专属卡位（留足左右间距） */}
+-        <div className="relative flex flex-col items-center justify-end w-full py-1">
++        {/* AI 快捷项独占一格；设置入口加入后它不再严格居中。 */}
++        <div className="relative flex min-w-0 min-h-[44px] flex-col items-center justify-end w-full py-1">
+           <button
+             type="button"
+             onClick={() => openQuickAI({ contextTitle: "AI 育儿智能中枢" })}
+             aria-label="打开 AI 育儿智能中枢（语音/问答/复盘/识别）"
+-            className="absolute -top-5.5 w-[50px] h-[50px] rounded-full bg-gradient-to-br from-primary via-pink-500 to-lavender text-white shadow-button flex items-center justify-center active:scale-90 hover:scale-105 transition-all duration-200 cursor-pointer ring-4 ring-white dark:ring-card animate-pulse-glow-ai group"
++            className="absolute -top-4 w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-gradient-to-br from-primary via-pink-500 to-lavender text-white shadow-button flex items-center justify-center active:scale-90 hover:scale-105 transition-all duration-200 cursor-pointer ring-2 ring-white dark:ring-card animate-pulse-glow-ai group"
+           >
+             <Sparkles size={22} className="drop-shadow transition-transform duration-300 group-hover:rotate-12 group-active:scale-90" />
+           </button>
+@@ -73,7 +75,8 @@
+               key={item.path}
+               href={item.path}
+               prefetch={true}
+-              className={`flex flex-col items-center justify-center gap-0.5 w-full py-1 rounded-2xl transition-all duration-200 btn-spring cursor-pointer ${
++              aria-current={active ? "page" : undefined}
++              className={`flex min-w-0 min-h-[44px] flex-col items-center justify-center gap-0.5 w-full py-1 rounded-2xl transition-all duration-200 btn-spring cursor-pointer ${
+                 active ? "text-primary font-bold scale-105" : "text-text-muted hover:text-text-secondary"
+               }`}
+             >

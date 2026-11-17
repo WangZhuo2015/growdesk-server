@@ -1,0 +1,11 @@
+{
+  "rendererBefore": "2d9431ff06a61ebf85eb4d85ab9cf3a44b656341895a22fe6cf307e6c7fa62a5",
+  "rendererAfter": "dbe56d3094a9ef2e1334e59e8af0a2e5270dea30d67e49e1ac29936226027a65",
+  "nginxBefore": "7ca77ec2dbc61521cd8042ab2aaa50952f0fd6f88f5717c9b42cbb5df3bce7e8",
+  "nginxAfter": "71b2b5a8c605653fc98b0c6e9aefe5ee9ae50d588a997046659ee5c05a03c1da",
+  "formatSha256": "fa1e9c02ddf2350ce5ad30135dae0cdcdfaebe6ca7eec6ac7463d856a4f4039d",
+  "rotationSha256": "4b498420ae7f417e82e2c8deb1436075b2f258e3619960df6eaca00cc0324a9a",
+  "apiSha256": "f0bf9f85bc7e347a2aca6024bbbc846bdbe9d43c5cb710e9092e2a466c802462",
+  "apiRestarted": false,
+  "state": "applied"
+}

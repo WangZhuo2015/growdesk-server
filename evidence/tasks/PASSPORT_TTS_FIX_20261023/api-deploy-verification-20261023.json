@@ -1,0 +1,51 @@
+{
+  "status": "PASS",
+  "deployed": true,
+  "apiPid": 3332735,
+  "runningApiSha256": "bf1684a189afba2dbb0fe2fbc418e144a7c6a2f154805210ac0f54658daca68e",
+  "installedRendererSha256": "dbe56d3094a9ef2e1334e59e8af0a2e5270dea30d67e49e1ac29936226027a65",
+  "before": {
+    "growdesk-api.service": "MainPID=1752897\nActiveState=active",
+    "baby-panel.service": "MainPID=1154557\nActiveState=active",
+    "growdesk-mcp-api.service": "MainPID=1154404\nActiveState=active",
+    "growdesk-mcp-web.service": "MainPID=1154407\nActiveState=active",
+    "growdesk-worker.service": "MainPID=0\nActiveState=inactive"
+  },
+  "after": {
+    "growdesk-api.service": "MainPID=3332735\nActiveState=active",
+    "baby-panel.service": "MainPID=1154557\nActiveState=active",
+    "growdesk-mcp-api.service": "MainPID=1154404\nActiveState=active",
+    "growdesk-mcp-web.service": "MainPID=1154407\nActiveState=active",
+    "growdesk-worker.service": "MainPID=0\nActiveState=inactive"
+  },
+  "unrelatedRecordedUnitsUnchanged": true,
+  "publicUnauthenticatedChecks": [
+    {
+      "url": "http://127.0.0.1:3081/health/ready",
+      "status": 200
+    },
+    {
+      "url": "https://ampere.zwang.fun:8443/health/ready",
+      "status": 200
+    },
+    {
+      "url": "https://baby.zwang.fun/",
+      "status": 200
+    },
+    {
+      "url": "https://baby.zwang.fun/api/ai/preferences",
+      "status": 401
+    },
+    {
+      "url": "https://baby.zwang.fun/mcp",
+      "status": 401
+    },
+    {
+      "url": "https://baby.zwang.fun/.well-known/oauth-protected-resource/mcp",
+      "status": 200
+    }
+  ],
+  "productionTestTenantsCreated": 0,
+  "authenticatedProductionBehaviorTests": false,
+  "rollback": "sudo -n python3 deploy/passport-api-hotfix.py --rollback"
+}

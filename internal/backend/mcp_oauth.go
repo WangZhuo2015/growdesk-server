@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"math"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -22,6 +21,9 @@ func (s *Server) registerMcpOAuth() {
 	s.Register("getOAuthAuthorizationServerMetadata", true, s.getOAuthAuthorizationServerMetadata)
 	s.Register("getOAuthProtectedResourceMetadata", true, s.getOAuthProtectedResourceMetadata)
 	s.Register("getOAuthProtectedMcpResourceMetadata", true, s.getOAuthProtectedMcpResourceMetadata)
+	s.Register("registerMcpOAuthClient", true, s.registerMcpOAuthClient)
+	s.Register("getMcpOAuthClient", true, s.getMcpOAuthClient)
+	s.Register("authorizeMcpOAuth", false, s.authorizeMcpOAuth)
 	s.Register("exchangeMcpOAuthToken", true, s.exchangeMcpOAuthToken)
 	s.Register("revokeMcpOAuthToken", true, s.revokeMcpOAuthToken)
 	s.Register("handleMcpRpc", true, s.handleMcpRpc)
@@ -32,31 +34,30 @@ func (s *Server) oauthBaseURL() string {
 }
 
 func (s *Server) mcpResourceAudience() string {
-	if aud := os.Getenv("MCP_RESOURCE_AUDIENCE"); aud != "" {
-		return aud
-	}
 	return s.oauthBaseURL() + "/mcp"
 }
 
 func (s *Server) getOAuthAuthorizationServerMetadata(ctx context.Context, r *Request) (Result, error) {
 	base := s.oauthBaseURL()
 	return Result{Status: 200, Body: Object{
-		"issuer":                           base,
-		"authorization_endpoint":           base + "/oauth/authorize",
-		"token_endpoint":                   base + "/api/v1/mcp/oauth/token",
-		"revocation_endpoint":              base + "/api/v1/mcp/oauth/revoke",
-		"scopes_supported":                 []string{"mcp:read", "mcp:write"},
-		"response_types_supported":         []string{"code"},
-		"code_challenge_methods_supported": []string{"S256"},
+		"issuer":                                base,
+		"authorization_endpoint":                base + "/oauth/authorize",
+		"token_endpoint":                        base + "/oauth/token",
+		"revocation_endpoint":                   base + "/oauth/revoke",
+		"registration_endpoint":                 base + "/oauth/register",
+		"scopes_supported":                      allowedMcpScopeList(),
+		"response_types_supported":              []string{"code"},
+		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
+		"token_endpoint_auth_methods_supported": []string{"none", "client_secret_post", "client_secret_basic"},
+		"code_challenge_methods_supported":      []string{"S256"},
 	}}, nil
 }
 
 func (s *Server) getOAuthProtectedResourceMetadata(ctx context.Context, r *Request) (Result, error) {
-	base := s.oauthBaseURL()
 	return Result{Status: 200, Body: Object{
-		"resource":                 base,
-		"authorization_servers":    []string{base},
-		"scopes_supported":         []string{"mcp:read", "mcp:write"},
+		"resource":                 s.mcpResourceAudience(),
+		"authorization_servers":    []string{s.oauthBaseURL()},
+		"scopes_supported":         allowedMcpScopeList(),
 		"bearer_methods_supported": []string{"header"},
 	}}, nil
 }
@@ -66,68 +67,19 @@ func (s *Server) getOAuthProtectedMcpResourceMetadata(ctx context.Context, r *Re
 	return Result{Status: 200, Body: Object{
 		"resource":                 s.mcpResourceAudience(),
 		"authorization_servers":    []string{base},
-		"scopes_supported":         []string{"mcp:read", "mcp:write"},
+		"scopes_supported":         allowedMcpScopeList(),
 		"bearer_methods_supported": []string{"header"},
 	}}, nil
 }
 
-func (s *Server) exchangeMcpOAuthToken(ctx context.Context, r *Request) (Result, error) {
-	grantType := text(r.Body["grant_type"])
-	clientID := text(r.Body["client_id"])
-	if clientID == "" {
-		return Result{}, invalid("client_id is required")
-	}
-
-	scope := "baby:read baby:write"
-	switch grantType {
-	case "authorization_code":
-		code := text(r.Body["code"])
-		if code == "" {
-			return Result{}, invalid("code is required for authorization_code grant")
-		}
-	case "refresh_token":
-		refreshToken := text(r.Body["refresh_token"])
-		if refreshToken == "" {
-			return Result{}, invalid("refresh_token is required for refresh_token grant")
-		}
-	default:
-		return Result{}, apiError(400, "UNSUPPORTED_GRANT_TYPE", "grant_type is not supported")
-	}
-
-	// Issue token bound to MCP audience
-	now := time.Now().Unix()
-	claims := jwt.MapClaims{
-		"sub":   "oauth_client_" + clientID,
-		"sid":   newID(),
-		"aud":   s.mcpResourceAudience(),
-		"iss":   "growdesk-api",
-		"scope": scope,
-		"iat":   now,
-		"exp":   now + 3600,
-		"jti":   newID(),
-	}
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(s.Config.JWTSecret))
-	if err != nil {
-		return Result{}, err
-	}
-
-	return Result{Status: 200, Body: Object{
-		"access_token": token,
-		"token_type":   "Bearer",
-		"expires_in":   3600,
-		"scope":        scope,
-	}}, nil
-}
-
-func (s *Server) revokeMcpOAuthToken(ctx context.Context, r *Request) (Result, error) {
-	return ok(Object{"success": true})
-}
-
 type mcpAuthContext struct {
-	principal Principal
-	claims    jwt.MapClaims
-	scopes    map[string]bool
-	babyID    string
+	principal  Principal
+	claims     jwt.MapClaims
+	scopes     map[string]bool
+	babyID     string
+	grantID    string
+	clientID   string
+	clientName string
 }
 
 func (s *Server) authenticateMcp(ctx context.Context, r *http.Request) (*mcpAuthContext, error) {
@@ -144,41 +96,43 @@ func (s *Server) authenticateMcp(ctx context.Context, r *http.Request) (*mcpAuth
 	targetAud := s.mcpResourceAudience()
 	token, err := jwt.ParseWithClaims(tokenStr, claims, func(token *jwt.Token) (any, error) {
 		return []byte(s.Config.JWTSecret), nil
-	}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithAudience(targetAud), jwt.WithExpirationRequired())
-	if err != nil || !token.Valid {
+	}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithIssuer(s.oauthBaseURL()), jwt.WithAudience(targetAud), jwt.WithExpirationRequired())
+	if err != nil || token == nil || !token.Valid || text(claims["typ"]) != "mcp_at+jwt" {
 		return nil, apiError(401, "UNAUTHORIZED", "Invalid or expired MCP access token")
 	}
 
 	sub := text(claims["sub"])
 	sid := text(claims["sid"])
-	if sub == "" {
-		return nil, apiError(401, "UNAUTHORIZED", "Invalid token subject")
+	grantID := text(claims["grant_id"])
+	clientID := text(claims["client_id"])
+	babyID := text(claims["baby_id"])
+	if sub == "" || sid == "" || grantID == "" || clientID == "" || babyID == "" || sOAuthAudienceFromClaims(claims) != targetAud {
+		return nil, apiError(401, "UNAUTHORIZED", "Invalid MCP grant identity")
 	}
 
 	p := Principal{UserID: sub, SessionID: sid}
-	// If sessionId is present, verify live session
-	if sid != "" {
-		err = s.DB.QueryRow(ctx, `SELECT u.username, d.device_label FROM device_sessions d JOIN users u ON u.id=d.user_id WHERE d.id=$1 AND d.user_id=$2 AND d.revoked_at IS NULL AND d.absolute_expires_at>NOW() AND u.deleted_at IS NULL`, sid, sub).Scan(&p.Username, &p.DeviceLabel)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, apiError(401, "SESSION_REVOKED", "Session has expired or was revoked")
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	scopes := map[string]bool{}
 	for _, sc := range strings.Fields(text(claims["scope"])) {
+		if !mcpOAuthScopes[sc] {
+			return nil, apiError(401, "UNAUTHORIZED", "MCP token contains an unsupported scope")
+		}
 		scopes[sc] = true
 	}
-
-	babyID := text(claims["baby_id"])
-	return &mcpAuthContext{
+	if len(scopes) == 0 {
+		return nil, apiError(401, "UNAUTHORIZED", "MCP token has no scope")
+	}
+	auth := &mcpAuthContext{
 		principal: p,
 		claims:    claims,
 		scopes:    scopes,
 		babyID:    babyID,
-	}, nil
+		grantID:   grantID,
+		clientID:  clientID,
+	}
+	if err := revalidateMcpGrant(ctx, s.DB, auth); err != nil {
+		return nil, err
+	}
+	return auth, nil
 }
 
 func rpcError(id any, code int, message string) Result {
@@ -349,7 +303,7 @@ func (s *Server) handleMcpRpc(ctx context.Context, r *Request) (Result, error) {
 		if rawKey == "" {
 			rawKey = fmt.Sprint(rpcID)
 		}
-		commandID := "mcp:create_supplement_product:" + rawKey
+		commandID := "mcp:create_supplement_product:" + mcpScopedIdempotencyKey(auth, rawKey)
 
 		// Execute mutation inside transaction
 		tx, err := s.DB.Begin(ctx)

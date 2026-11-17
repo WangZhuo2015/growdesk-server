@@ -1,0 +1,31 @@
+{
+  "appliedAt": 1792775389,
+  "artifactManifestSha256": "c5b5c70837699753f1393660a97fef30879a119a8fddef79000bdd89f9a91d02",
+  "launcherSha256": "5bb9340a8f551e281687edec9cd1953ea488e2e55e2c6a3221b29aaf5bf441b0",
+  "oldDropinSha256": "752ece1b334255dd090e0d2f7419d8a63fa8ca6784f10258976ec9a8eb25d23a",
+  "overrideSha256": "effb039ddfadad6922d99f25aafc8b252fa4661717ba2583b2543cc9d2148acc",
+  "phase": "verified",
+  "preparedAt": 1792775387,
+  "preservedServices": {
+    "growdesk-api.service": {
+      "activeState": "active",
+      "mainPid": 3332735
+    },
+    "growdesk-mcp-api.service": {
+      "activeState": "active",
+      "mainPid": 1154404
+    },
+    "growdesk-mcp-web.service": {
+      "activeState": "active",
+      "mainPid": 1154407
+    }
+  },
+  "readiness": {
+    "/api/ai/preferences": 401,
+    "/settings": 200
+  },
+  "release": "gpt-features-web-20261023",
+  "schema": 1,
+  "sourceManifestSha256": "ea9b483da79e3525276b3483de1bb0d93234995c7bf813ba4b1a3b42d2a9a9f6",
+  "status": "applied"
+}

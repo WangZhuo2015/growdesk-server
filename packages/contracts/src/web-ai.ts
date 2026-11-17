@@ -6,6 +6,7 @@ const Role = Type.Union([Type.Literal("user"), Type.Literal("assistant"), Type.L
 export const WebAiMessageSchema = Type.Object({
   id: UuidString, sessionId: UuidString, role: Role, content: Type.String(),
   image: Nullable(Type.String()), toolsJson: Nullable(Type.String()), createdAt: DateTimeString,
+  created: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 export type WebAiMessage = Static<typeof WebAiMessageSchema>;
 export const WebAiSessionSchema = Type.Object({
@@ -24,6 +25,7 @@ export const WebAiMessageBody = Type.Object({
   id: UuidString, role: Role, content: Type.String({ maxLength: 200_000 }),
   image: Type.Optional(Nullable(Type.String({ maxLength: 8_000_000 }))),
   toolsJson: Type.Optional(Nullable(Type.String({ maxLength: 200_000 }))),
+  claim: Type.Optional(Type.Boolean()),
 }, { additionalProperties: false });
 export type WebAiMessageInput = Static<typeof WebAiMessageBody>;
 export const WebAiListQuery = Type.Object({

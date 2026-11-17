@@ -1,0 +1,111 @@
+{
+  "limits": {
+    "addressSpaceBytes": 4294967296,
+    "perChildWallSeconds": 90,
+    "perProcessCpuSecondsHard": 89,
+    "runsAreSequential": true
+  },
+  "networkUsed": false,
+  "productionApiOrDatabaseUsed": false,
+  "results": {
+    "exactRenderer": {
+      "ffmpegMs": 91.433,
+      "pcmBytes": 488734,
+      "pcmDurationMs": 10181.958,
+      "pcmPeakAmplitude": 12271,
+      "python": "/srv/growdesk-tts/venv/bin/python",
+      "renderer": "/srv/growdesk-tts/synthesize.py",
+      "rendererWallMs": 23139.061,
+      "status": "ok",
+      "textBytes": 167,
+      "totalWallMs": 23353.847,
+      "wav": {
+        "channels": 1,
+        "durationMs": 10181.95,
+        "frameCount": 449024,
+        "peakAmplitude": 12312,
+        "sampleRate": 44100,
+        "sampleWidthBytes": 2
+      },
+      "wavBytes": 898092
+    },
+    "threads1": {
+      "ffmpegMs": 107.624,
+      "importMs": 80.589,
+      "inferenceMs": 18418.256,
+      "modelConfigMs": 0.15,
+      "modelInitMs": 4349.345,
+      "pcmBytes": 488734,
+      "pcmDurationMs": 10181.958,
+      "pcmPeakAmplitude": 13457,
+      "sampleRate": 44100,
+      "status": "ok",
+      "textBytes": 167,
+      "threads": 1,
+      "wav": {
+        "channels": 1,
+        "durationMs": 10181.95,
+        "frameCount": 449024,
+        "peakAmplitude": 13480,
+        "sampleRate": 44100,
+        "sampleWidthBytes": 2
+      },
+      "wavBytes": 898092,
+      "wavEncodeMs": 92.454,
+      "workerProcessWallMs": 23488.35
+    },
+    "threads2": {
+      "ffmpegMs": 104.934,
+      "importMs": 76.15,
+      "inferenceMs": 9915.375,
+      "modelConfigMs": 0.144,
+      "modelInitMs": 4400.782,
+      "pcmBytes": 488734,
+      "pcmDurationMs": 10181.958,
+      "pcmPeakAmplitude": 10607,
+      "sampleRate": 44100,
+      "status": "ok",
+      "textBytes": 167,
+      "threads": 2,
+      "wav": {
+        "channels": 1,
+        "durationMs": 10181.95,
+        "frameCount": 449024,
+        "peakAmplitude": 10620,
+        "sampleRate": 44100,
+        "sampleWidthBytes": 2
+      },
+      "wavBytes": 898092,
+      "wavEncodeMs": 92.242,
+      "workerProcessWallMs": 15012.456
+    },
+    "threads4": {
+      "ffmpegMs": 102.966,
+      "importMs": 75.05,
+      "inferenceMs": 6824.774,
+      "modelConfigMs": 0.168,
+      "modelInitMs": 4364.394,
+      "pcmBytes": 488734,
+      "pcmDurationMs": 10181.958,
+      "pcmPeakAmplitude": 15280,
+      "sampleRate": 44100,
+      "status": "ok",
+      "textBytes": 167,
+      "threads": 4,
+      "wav": {
+        "channels": 1,
+        "durationMs": 10181.95,
+        "frameCount": 449024,
+        "peakAmplitude": 15304,
+        "sampleRate": 44100,
+        "sampleWidthBytes": 2
+      },
+      "wavBytes": 898092,
+      "wavEncodeMs": 93.866,
+      "workerProcessWallMs": 11920.782
+    }
+  },
+  "schemaVersion": 1,
+  "textBytes": 167,
+  "updatedAtUtc": "2026-10-23T03:47:16.675816+00:00"
+}

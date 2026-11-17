@@ -1,0 +1,15 @@
+{
+  "command": "sudo -n python3 scripts/test-passport-tts-hotfix.py",
+  "exitCode": 0,
+  "testCount": 5,
+  "durationSeconds": 0.498,
+  "testEnvironment": "private root-owned /run/test_growdesk_passport_* trees and separate real nginx loopback processes; cleaned after each case",
+  "checks": [
+    "apply and rollback preserve main API",
+    "hard process exit after renderer replacement recovers from prepared journal",
+    "rollback preserves unknown concurrent edit",
+    "state-parent symlink rejected",
+    "unreviewed format hash rejected before installation"
+  ],
+  "recordedAtUtc": "2026-10-23T04:01:39.279241+00:00"
+}

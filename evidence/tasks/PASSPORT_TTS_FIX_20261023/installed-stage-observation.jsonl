@@ -1,0 +1,8 @@
+{"Time":"2026-10-23T04:06:15.121546403Z","Action":"start","Package":"github.com/WangZhuo2015/growdesk-server/internal/backend"}
+{"Time":"2026-10-23T04:06:15.155649341Z","Action":"run","Package":"github.com/WangZhuo2015/growdesk-server/internal/backend","Test":"TestPassportTTSStageDiagnosticsObserveInstalledLocalPipeline"}
+{"Time":"2026-10-23T04:06:15.155721101Z","Action":"output","Package":"github.com/WangZhuo2015/growdesk-server/internal/backend","Test":"TestPassportTTSStageDiagnosticsObserveInstalledLocalPipeline","Output":"=== RUN   TestPassportTTSStageDiagnosticsObserveInstalledLocalPipeline\n","OutputType":"frame"}
+{"Time":"2026-10-23T04:06:22.350260632Z","Action":"output","Package":"github.com/WangZhuo2015/growdesk-server/internal/backend","Test":"TestPassportTTSStageDiagnosticsObserveInstalledLocalPipeline","Output":"--- PASS: TestPassportTTSStageDiagnosticsObserveInstalledLocalPipeline (7.19s)\n","OutputType":"frame"}
+{"Time":"2026-10-23T04:06:22.350351592Z","Action":"pass","Package":"github.com/WangZhuo2015/growdesk-server/internal/backend","Test":"TestPassportTTSStageDiagnosticsObserveInstalledLocalPipeline","Elapsed":7.19}
+{"Time":"2026-10-23T04:06:22.350378672Z","Action":"output","Package":"github.com/WangZhuo2015/growdesk-server/internal/backend","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-10-23T04:06:22.351486358Z","Action":"output","Package":"github.com/WangZhuo2015/growdesk-server/internal/backend","Output":"ok  \tgithub.com/WangZhuo2015/growdesk-server/internal/backend\t7.230s\n"}
+{"Time":"2026-10-23T04:06:22.351513278Z","Action":"pass","Package":"github.com/WangZhuo2015/growdesk-server/internal/backend","Elapsed":7.23}

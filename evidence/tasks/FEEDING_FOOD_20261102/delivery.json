@@ -1,0 +1,17 @@
+{
+  "task": "FEEDING_FOOD_20261102",
+  "implementationStatus": "IMPLEMENTED_NOT_REVIEWED",
+  "independentReview": "bounded review fixes verified; no remaining P1/P2",
+  "pullRequest": "https://github.com/WangZhuo2015/baby_panel_for_cecilia/pull/28",
+  "mergeCommit": "ca385c8216e6a7a4581aaf0d8e95c74bc66923c3",
+  "featureCommit": "1ade736fd01b6d7f27e62aebadd130d024aabb16",
+  "deploymentStatus": "APPLIED",
+  "release": "/home/ubuntu/growdesk/feeding-food-releases/20261102-d0912afb57c0",
+  "webBuildId": "CcQtjDhwetuofUs6k5H60",
+  "allSevenSourceDonorsMatchMain": true,
+  "publicStaticAssetsVerified": 30,
+  "unitTestsPassed": 42,
+  "productionDataWrites": false,
+  "databaseMigrations": false,
+  "protectedServicePidsUnchanged": true
+}

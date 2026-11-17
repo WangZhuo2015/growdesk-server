@@ -1,0 +1,21 @@
+{
+  "status": "DEPLOYED",
+  "before": {
+    "growdesk-mcp-api.service": "MainPID=1143696\nExecStart={ path=/home/ubuntu/growdesk/mcp-releases/20261020/launchers/launch-api.py ; argv[]=/home/ubuntu/growdesk/mcp-releases/20261020/launchers/launch-api.py ; ignore_errors=no ; start_time=[Fri 2026-10-23 05:14:47 UTC] ; stop_time=[n/a] ; pid=1143696 ; code=(null) ; status=0/0 }\nActiveState=active",
+    "baby-panel.service": "MainPID=1143547\nExecStart={ path=/usr/bin/node ; argv[]=/usr/bin/node .next/standalone/server.js ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\nActiveState=active",
+    "growdesk-api.service": "MainPID=1752897\nExecStart={ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 /home/ubuntu/growdesk/push-releases/web-push-20261006/server/environment-launch.py /home/ubuntu/growdesk/bin/growdesk-api ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\nActiveState=active",
+    "growdesk-mcp-web.service": "MainPID=1143697\nExecStart={ path=/home/ubuntu/growdesk/mcp-releases/20261020/launchers/launch-web.py ; argv[]=/home/ubuntu/growdesk/mcp-releases/20261020/launchers/launch-web.py ; ignore_errors=no ; start_time=[Fri 2026-10-23 05:14:47 UTC] ; stop_time=[n/a] ; pid=1143697 ; code=(null) ; status=0/0 }\nActiveState=active"
+  },
+  "release": "/home/ubuntu/growdesk/llm-settings-releases/20261023",
+  "intended": [
+    "growdesk-mcp-api.service",
+    "baby-panel.service"
+  ],
+  "mcpWebDependencyRestarted": true,
+  "after": {
+    "growdesk-mcp-api.service": "MainPID=1154404\nExecStart={ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 /home/ubuntu/growdesk/llm-settings-releases/20261023/launchers/launch-api.py ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\nActiveState=active",
+    "baby-panel.service": "MainPID=1154557\nExecStart={ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 /home/ubuntu/growdesk/llm-settings-releases/20261023/launchers/launch-web.py ; ignore_errors=no ; start_time=[Fri 2026-10-23 05:17:15 UTC] ; stop_time=[n/a] ; pid=1154557 ; code=(null) ; status=0/0 }\nActiveState=active",
+    "growdesk-api.service": "MainPID=1752897\nExecStart={ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 /home/ubuntu/growdesk/push-releases/web-push-20261006/server/environment-launch.py /home/ubuntu/growdesk/bin/growdesk-api ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\nActiveState=active",
+    "growdesk-mcp-web.service": "MainPID=1154407\nExecStart={ path=/home/ubuntu/growdesk/mcp-releases/20261020/launchers/launch-web.py ; argv[]=/home/ubuntu/growdesk/mcp-releases/20261020/launchers/launch-web.py ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\nActiveState=active"
+  }
+}

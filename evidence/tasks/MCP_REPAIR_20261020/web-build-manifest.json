@@ -1,0 +1,64 @@
+{
+  "createdUtc": "2026-10-20T16:14:37.304205+00:00",
+  "status": "isolated candidate; not deployed",
+  "source": {
+    "repository": "/home/ubuntu/Github/baby_panel_for_cecilia",
+    "head": "7a781995e3aee62e82fe45dd0db691a7e6be622f",
+    "filteredCandidateTreeSha256": "37f10ba289b21a4bccf650e3eee264dd4f8034c390746b1de9b43b25c33cd113",
+    "filteredSourceFileCount": 463
+  },
+  "build": {
+    "command": "node node_modules/next/dist/bin/next build --webpack",
+    "nextVersion": "16.3.6",
+    "nodeVersion": "v22.23.3",
+    "buildId": "Zjelgw0UTMHlentPeczU8",
+    "assetPrefix": "/_mcp-assets",
+    "runtimePublicOrigin": "https://baby.zwang.fun",
+    "goUrlBuildValue": "http://127.0.0.1:1 (unreachable loopback; absent from standalone strings)",
+    "credentialHandling": "env -i; fake test-only values; source env files and llm-profiles excluded",
+    "routes": [
+      "/.well-known/oauth-authorization-server",
+      "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-protected-resource/mcp",
+      "/_global-error",
+      "/_not-found",
+      "/api/oauth/authorize",
+      "/api/oauth/register",
+      "/api/oauth/revoke",
+      "/api/oauth/token",
+      "/mcp",
+      "/oauth/authorize",
+      "/oauth/register",
+      "/oauth/revoke",
+      "/oauth/token"
+    ]
+  },
+  "artifact": {
+    "path": "/tmp/growdesk-mcp-web-candidate-20261020-hardlink/.next/standalone",
+    "treeSha256": "ae0c02bd301fc4b3cb586c085d229083c41a4c77b4114be2efab07188d803fb3",
+    "fileCount": 2300,
+    "regularFileBytes": 75008110,
+    "containsServerJs": true,
+    "containsStatic": true,
+    "containsPublic": true,
+    "containsData": true,
+    "buildGoUrlLiteralPresent": false
+  },
+  "smokeChecks": {
+    "listen": "127.0.0.1:3193",
+    "authorizationServerDiscovery": 200,
+    "mcpProtectedResourceDiscovery": 200,
+    "unauthenticatedMcpGet": {
+      "status": 401,
+      "wwwAuthenticateResourceMetadata": true
+    },
+    "oauthAuthorizePage": 200,
+    "staticAssetReferences": {
+      "count": 7,
+      "prefixAll": "/_mcp-assets/_next/static/",
+      "http200Count": 7
+    },
+    "noProductionApiOrDatabaseUsed": true
+  },
+  "deployment": "not deployed"
+}

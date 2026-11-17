@@ -1,0 +1,169 @@
+{
+  "remoteFetchSucceeded": true,
+  "targetCommit": "ba7abcfb0ffe7253b8bff9322c15ab620a5743a8",
+  "targetCommitGithubResult": "422 No commit found",
+  "branchChecks": [
+    {
+      "branch": "origin/chore/ios-contract-export-20260925",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    },
+    {
+      "branch": "origin/codex/ai-integration-complete-20260916",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    },
+    {
+      "branch": "origin/codex/ai-session-persistence-20260916",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    },
+    {
+      "branch": "origin/codex/ai-usage-budget-parity-20261004",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    },
+    {
+      "branch": "origin/codex/ai-usage-reliability-20261004",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    },
+    {
+      "branch": "origin/codex/clinical-formula-decimal-precision-20261004",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    },
+    {
+      "branch": "origin/codex/growdesk-feature-parity-20260914",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    },
+    {
+      "branch": "origin/codex/ios-contract-dedup-20260925",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    },
+    {
+      "branch": "origin/codex/mcp-oauth-lifecycle-20261004",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    },
+    {
+      "branch": "origin/codex/postlaunch-attachment-reconciliation-20260924",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    },
+    {
+      "branch": "origin/codex/postlaunch-auth-review-20260924",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    },
+    {
+      "branch": "origin/codex/postlaunch-mcp-lock-review-20260924",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    },
+    {
+      "branch": "origin/codex/vaccine-record-edit-20261002",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    },
+    {
+      "branch": "origin/codex/web-parity-20260919",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    },
+    {
+      "branch": "origin/codex/wip-growdesk-web-integration-20260914",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    },
+    {
+      "branch": "origin/fix/passport-confirmation-review-20261001",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    },
+    {
+      "branch": "origin/main",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    },
+    {
+      "branch": "origin/review-pr-2",
+      "files": {
+        "internal/backend/passport_tts.go": null,
+        "internal/backend/passport_tts_local.go": null,
+        "internal/backend/family_notification_content.go": null,
+        "internal/backend/family_notification_content_test.go": null
+      }
+    }
+  ]
+}

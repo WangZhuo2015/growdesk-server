@@ -1,0 +1,29 @@
+[Unit]
+Description=GrowDesk MCP Web compatibility service (isolated loopback listener)
+After=network-online.target growdesk-mcp-api.service
+Wants=network-online.target
+Requires=growdesk-mcp-api.service
+RequiresMountsFor=/home/ubuntu/growdesk/mcp-releases/20261020/web/standalone/server.js
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/growdesk/mcp-releases/20261020/web/standalone
+# systemd reads the existing Web environment; the launcher strips/overrides
+# selected names and never opens or prints the file.
+EnvironmentFile=/home/ubuntu/Github/baby_panel_for_cecilia/.env
+ExecStart=/home/ubuntu/growdesk/mcp-releases/20261020/launchers/launch-web.py
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+UMask=0077
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/home/ubuntu/growdesk/mcp-releases/20261020/web/standalone/.next/cache
+
+[Install]
+WantedBy=multi-user.target

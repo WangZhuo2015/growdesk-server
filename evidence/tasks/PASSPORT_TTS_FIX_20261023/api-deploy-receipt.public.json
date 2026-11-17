@@ -1,0 +1,22 @@
+{
+  "apiRestarted": true,
+  "artifact": "/tmp/growdesk-passport-hotfix-0dwon0h6-build/growdesk-api",
+  "buildReceiptSha256": "10357a2e8d29e317b49feb8d3e488639085d15b4d8d8e2819dacd5fa52bed50e",
+  "newApiSha256": "bf1684a189afba2dbb0fe2fbc418e144a7c6a2f154805210ac0f54658daca68e",
+  "oldApiSha256": "f0bf9f85bc7e347a2aca6024bbbc846bdbe9d43c5cb710e9092e2a466c802462",
+  "ownedPgReceiptSha256": "70c4fda40f6346f031f695caa3a0337323ba36918714ff3eb3a509f76336a23b",
+  "readyUrl": "http://127.0.0.1:3081/health/ready",
+  "reviewReceiptSha256": "a9d7ff12c9f0ae9cf8760d87f2448d423c4c82e3a05c410c369564c3dbcfe5ec",
+  "schema": 1,
+  "service": "growdesk-api.service",
+  "sourceBaselineReceiptSha256": "14dcbb3dc05db30a5708ddeb6508dadf625826e343986d85281f44a349ddb145",
+  "sourceGateReceiptSha256": "6c3a37b886f8de28bea59a4ddfe43a5f1a2c7467548d52745b9733e6fddcaf8f",
+  "status": "applied",
+  "target": "/home/ubuntu/growdesk/bin/growdesk-api",
+  "targetMetadata": {
+    "gid": 1001,
+    "mode": 493,
+    "uid": 1001
+  },
+  "unitFragment": "/etc/systemd/system/growdesk-api.service"
+}

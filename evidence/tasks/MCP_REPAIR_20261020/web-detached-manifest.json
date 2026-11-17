@@ -1,0 +1,64 @@
+{
+  "createdUtc": "2026-10-20T16:16:53.350414+00:00",
+  "status": "detached standalone runtime package; not deployed",
+  "baseArtifact": {
+    "path": "/tmp/growdesk-mcp-web-candidate-20261020-hardlink/.next/standalone",
+    "sha256": "ae0c02bd301fc4b3cb586c085d229083c41a4c77b4114be2efab07188d803fb3",
+    "fileCount": 2300,
+    "regularFileBytes": 75008110
+  },
+  "detachedArtifact": {
+    "path": "/tmp/growdesk-mcp-web-detached-20261020",
+    "sha256": "2288474f00f703d689dc2f4ed71e4ce6e6c34cba09df15b75481483318628fc7",
+    "fileCount": 2303,
+    "regularFileBytes": 83397132,
+    "noParentNodeModulesSymlink": true,
+    "hashWithoutAddedPackageMatchesBase": true
+  },
+  "addedNativeDependency": {
+    "name": "@libsql/linux-arm64-gnu",
+    "version": "0.5.29",
+    "platform": "linux-arm64-gnu",
+    "source": "/home/ubuntu/Github/baby_panel_for_cecilia/node_modules/@libsql/linux-arm64-gnu",
+    "packageTreeSha256": "201f75b0dd0e02a31c730510164f84745ca8d95efab5eba03bc7423079518bb0",
+    "fileCount": 3,
+    "regularFileBytes": 8389022,
+    "files": [
+      {
+        "path": "node_modules/@libsql/linux-arm64-gnu/README.md",
+        "sha256": "13c3981d682a4d4512e73265664d5b4d1fea90b2a4aa9e6f3f76cf213bb4c772",
+        "bytes": 88
+      },
+      {
+        "path": "node_modules/@libsql/linux-arm64-gnu/index.node",
+        "sha256": "712f59a8f50a2e537afb7cc1cd57013f29e6026f355a9a4bd4716c0eccbe48c5",
+        "bytes": 8388160
+      },
+      {
+        "path": "node_modules/@libsql/linux-arm64-gnu/package.json",
+        "sha256": "686df8f3cdfad95b5b525432528b0de7cfc1e5c30d9107749a3b08d93cf4b103",
+        "bytes": 774
+      }
+    ]
+  },
+  "smokeChecks": {
+    "nativePackageResolvedWithinDetachedTree": true,
+    "nativePackageLoadedWithoutConnection": true,
+    "oauthAuthorizationServerDiscovery": 200,
+    "mcpProtectedResourceDiscovery": 200,
+    "unauthenticatedMcpGet": {
+      "status": 401,
+      "wwwAuthenticateResourceMetadata": true
+    },
+    "oauthAuthorizePage": 200,
+    "staticAssets": {
+      "count": 7,
+      "prefixAll": "/_mcp-assets/_next/static/",
+      "http200Count": 7
+    },
+    "requestsOnlyToLocalLoopback": true,
+    "goUrl": "http://127.0.0.1:1 (unreachable; no Go/provider calls made)"
+  },
+  "parentCandidateManifest": "/tmp/growdesk-mcp-web-candidate-20261020-hardlink/candidate-manifest.json",
+  "deployment": "not deployed"
+}

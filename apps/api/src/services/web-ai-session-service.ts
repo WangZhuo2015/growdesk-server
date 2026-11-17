@@ -107,7 +107,7 @@ export class WebAiSessionService {
       const row = existing.rows[0];
       if (row) {
         if (row.session_id !== id || row.role !== body.role || row.content !== body.content || row.image !== (body.image ?? null) || row.tools_json !== (body.toolsJson ?? null)) throw new WebAiStateError(409, "MESSAGE_ID_REUSED", "Message ID already has different content");
-        return messageDto(row);
+        return { ...messageDto(row), ...(body.claim ? { created: false } : {}) };
       }
       const size = await client.query<{ count: string; bytes: string }>(`SELECT count(*) AS count,
         COALESCE(sum(octet_length(content) + COALESCE(octet_length(image),0) + COALESCE(octet_length(tools_json),0)),0) AS bytes FROM ai_messages WHERE session_id = $1`, [id]);
@@ -132,7 +132,7 @@ export class WebAiSessionService {
         VALUES ($1, $2, $3, $4, $5, $6, GREATEST(clock_timestamp(), COALESCE((SELECT max(created_at) + interval '1 millisecond' FROM ai_messages WHERE session_id = $2), clock_timestamp()))) RETURNING *`,
       [body.id, id, body.role, body.content, body.image ?? null, body.toolsJson ?? null]);
       await client.query("UPDATE ai_sessions SET updated_at = clock_timestamp() WHERE id = $1", [id]);
-      return messageDto(result.rows[0]!);
+      return { ...messageDto(result.rows[0]!), ...(body.claim ? { created: true } : {}) };
     });
   }
 }
