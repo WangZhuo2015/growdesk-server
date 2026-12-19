@@ -26,19 +26,20 @@ var nativeTaskKinds = []string{
 }
 
 type nativeTaskInput struct {
-	Version        int      `json:"version"`
-	UserID         string   `json:"userId"`
-	FamilyID       string   `json:"familyId,omitempty"`
-	BabyID         string   `json:"babyId,omitempty"`
-	SessionID      string   `json:"sessionId,omitempty"`
-	MessageID      string   `json:"clientMessageId,omitempty"`
-	Message        string   `json:"message,omitempty"`
-	AttachmentIDs  []string `json:"attachmentIds,omitempty"`
-	TargetDate     string   `json:"targetDate,omitempty"`
-	Scheduled      bool     `json:"scheduled,omitempty"`
-	SnapshotID     string   `json:"snapshotId,omitempty"`
-	NotificationID string   `json:"notificationId,omitempty"`
-	PushDeviceID   string   `json:"pushDeviceId,omitempty"`
+	Version        int                `json:"version"`
+	UserID         string             `json:"userId"`
+	FamilyID       string             `json:"familyId,omitempty"`
+	BabyID         string             `json:"babyId,omitempty"`
+	SessionID      string             `json:"sessionId,omitempty"`
+	MessageID      string             `json:"clientMessageId,omitempty"`
+	Message        string             `json:"message,omitempty"`
+	AttachmentIDs  []string           `json:"attachmentIds,omitempty"`
+	TargetDate     string             `json:"targetDate,omitempty"`
+	Scheduled      bool               `json:"scheduled,omitempty"`
+	SnapshotID     string             `json:"snapshotId,omitempty"`
+	NotificationID string             `json:"notificationId,omitempty"`
+	PushDeviceID   string             `json:"pushDeviceId,omitempty"`
+	FamilyRecord   *familyRecordEvent `json:"familyRecord,omitempty"`
 }
 type nativeTaskLease struct {
 	ID, Kind, Owner string
