@@ -131,6 +131,7 @@ func (s *Server) registerAuth() {
 	s.Register("updateCurrentUser", false, s.updateCurrentUser)
 	s.Register("deleteCurrentUser", false, s.deleteCurrentUser)
 	s.Register("changePassword", false, s.changePassword)
+	s.Register("adminResetPassword", false, s.adminResetPassword)
 	s.Register("regenerateRecoveryCodes", false, s.regenerateCodes)
 	s.Register("recoverPassword", true, s.recoverPassword)
 }
@@ -456,14 +457,103 @@ func (s *Server) recoverPassword(ctx context.Context, r *Request) (Result, error
 	}{
 		{"UPDATE recovery_codes SET used_at=NOW() WHERE code_hash=$1", []any{hashText(code)}},
 		{"UPDATE recovery_codes SET revoked_at=NOW() WHERE user_id=$1 AND batch_id=$2 AND used_at IS NULL", []any{uid, text(rec["batch_id"])}},
+	} {
+		if _, err = tx.Exec(ctx, cmd.sql, cmd.args...); err != nil {
+			return Result{}, err
+		}
+	}
+	if err = resetPassword(ctx, tx, uid, hash); err != nil {
+		return Result{}, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return Result{}, err
+	}
+	return ok(Object{"success": true})
+}
+
+// Both reset flows hold the target's user_sync_states lock through commit.
+func resetPassword(ctx context.Context, tx pgx.Tx, uid, hash string) error {
+	for _, cmd := range []struct {
+		sql  string
+		args []any
+	}{
 		{"UPDATE users SET password_hash=$1,password_hash_version=password_hash_version+1,password_hash_needs_rehash=false,updated_at=NOW() WHERE id=$2", []any{hash, uid}},
 		{"UPDATE device_sessions SET revoked_at=NOW() WHERE user_id=$1 AND revoked_at IS NULL", []any{uid}},
 		{"UPDATE refresh_credentials SET revoked_at=NOW() WHERE user_id=$1 AND revoked_at IS NULL", []any{uid}},
 		{"UPDATE user_sync_states SET cursor=cursor+1,updated_at=NOW() WHERE user_id=$1", []any{uid}},
 	} {
-		if _, err = tx.Exec(ctx, cmd.sql, cmd.args...); err != nil {
-			return Result{}, err
+		if _, err := tx.Exec(ctx, cmd.sql, cmd.args...); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+func (s *Server) adminResetPassword(ctx context.Context, r *Request) (Result, error) {
+	caller := r.Principal
+	target := strings.TrimPrefix(strings.ToLower(text(r.Body["targetUserId"])), "urn:uuid:")
+	if target == caller.UserID {
+		return Result{}, invalid("Use changePassword to change your own password")
+	}
+
+	tx, err := s.DB.Begin(ctx)
+	if err != nil {
+		return Result{}, err
+	}
+	defer rollback(tx)
+
+	// Choose a shared family, preferring one the caller administers. This is
+	// only a candidate: recheck both memberships under the family lock.
+	var familyID string
+	err = tx.QueryRow(ctx, `SELECT c.family_id FROM family_members c
+		JOIN family_members m ON m.family_id=c.family_id
+		JOIN families f ON f.id=c.family_id AND f.deleted_at IS NULL
+		WHERE c.user_id=$1 AND c.status='active' AND c.deleted_at IS NULL
+		  AND m.user_id=$2 AND m.status='active' AND m.deleted_at IS NULL
+		ORDER BY (c.role='admin') DESC,c.family_id LIMIT 1`, caller.UserID, target).Scan(&familyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Result{}, notFound("User", target)
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	if _, err = lockFamily(ctx, tx, familyID); err != nil {
+		return Result{}, err
+	}
+	role, err := familyRole(ctx, tx, caller.UserID, familyID)
+	if err != nil {
+		return Result{}, err
+	}
+	if err = requireAdmin(role); err != nil {
+		return Result{}, err
+	}
+	var cursor int64
+	err = tx.QueryRow(ctx, "SELECT cursor FROM user_sync_states WHERE user_id=$1 FOR UPDATE", target).Scan(&cursor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Result{}, notFound("User", target)
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	var uid string
+	err = tx.QueryRow(ctx, `SELECT u.id FROM users u JOIN family_members m ON m.user_id=u.id
+		WHERE u.id=$1 AND u.deleted_at IS NULL AND m.family_id=$2
+		  AND m.status='active' AND m.deleted_at IS NULL FOR UPDATE OF u`, target, familyID).Scan(&uid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Result{}, notFound("User", target)
+	}
+	if err != nil {
+		return Result{}, err
+	}
+	if _, err = liveSession(ctx, tx, caller.UserID, caller.SessionID); err != nil {
+		return Result{}, err
+	}
+	hash, err := s.passwordHash(ctx, text(r.Body["newPassword"]), 12)
+	if err != nil {
+		return Result{}, err
+	}
+	if err = resetPassword(ctx, tx, uid, hash); err != nil {
+		return Result{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return Result{}, err

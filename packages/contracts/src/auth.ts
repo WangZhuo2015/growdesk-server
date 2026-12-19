@@ -141,6 +141,16 @@ export const ChangePasswordRequestSchema = Type.Object(
 
 export type ChangePasswordRequest = Static<typeof ChangePasswordRequestSchema>;
 
+export const AdminResetPasswordRequestSchema = Type.Object(
+  {
+    targetUserId: UuidString,
+    newPassword: ChangePasswordRequestSchema.properties.newPassword,
+  },
+  { $id: "AdminResetPasswordRequest", additionalProperties: false }
+);
+
+export type AdminResetPasswordRequest = Static<typeof AdminResetPasswordRequestSchema>;
+
 export const RegenerateRecoveryCodesRequestSchema = Type.Object(
   {
     password: Type.String({ minLength: 1 }),
