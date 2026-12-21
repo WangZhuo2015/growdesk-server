@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { isSystemAdmin } from "../system-role.js";
 import { PrismaClient, type Prisma } from "@growdesk/database";
 import {
   type UserPrincipal,
@@ -33,6 +34,12 @@ export class ApiError extends Error {
     super(message);
     this.statusCode = statusCode;
     this.code = code;
+  }
+}
+
+function protectSystemMembership(callerId: string, targetId: string, targetUsername: string): void {
+  if (callerId !== targetId && isSystemAdmin(targetUsername)) {
+    throw new ApiError(403, "FORBIDDEN", "Only the system administrator can change their own membership");
   }
 }
 
@@ -576,6 +583,7 @@ export class FamilyBabyService {
 
       // 3. Target must exist and be active
       const target = await tx.familyMember.findUnique({
+        include: { user: { select: { username: true } } },
         where: {
           uq_family_members_family_user: {
             familyId,
@@ -587,6 +595,7 @@ export class FamilyBabyService {
       if (!target || target.status !== "active" || target.deletedAt !== null) {
         throw new ApiError(404, "MEMBER_NOT_FOUND", "Target family member not found");
       }
+      protectSystemMembership(principal.userId, targetUserId, target.user.username);
 
       // 4. Last family admin protection
       if (target.role === "admin" && newRole !== "admin") {
@@ -672,6 +681,7 @@ export class FamilyBabyService {
       }
 
       const target = await tx.familyMember.findUnique({
+        include: { user: { select: { username: true } } },
         where: {
           uq_family_members_family_user: {
             familyId,
@@ -683,6 +693,7 @@ export class FamilyBabyService {
       if (!target || target.status !== "active" || target.deletedAt !== null) {
         throw new ApiError(404, "MEMBER_NOT_FOUND", "Target family member not found");
       }
+      protectSystemMembership(principal.userId, targetUserId, target.user.username);
 
       // 3. Safeguard: Last family admin protection
       if (target.role === "admin") {
@@ -1228,6 +1239,7 @@ export class FamilyBabyService {
 
       // 4. Upsert BabyMember
       const existingBabyMember = await tx.babyMember.findUnique({
+        include: { user: { select: { username: true } } },
         where: {
           uq_baby_members_user_baby: {
             userId: targetUserId,
@@ -1237,6 +1249,26 @@ export class FamilyBabyService {
       });
 
       if (existingBabyMember) {
+        if (existingBabyMember.status === "active" && existingBabyMember.deletedAt === null) {
+          protectSystemMembership(principal.userId, targetUserId, existingBabyMember.user.username);
+          if (existingBabyMember.role === "admin" && role !== "admin") {
+            const otherAdmins = await tx.babyMember.count({
+              where: {
+                babyId, familyId: baby.familyId, role: "admin", status: "active", deletedAt: null,
+                userId: { not: targetUserId },
+                user: {
+                  deletedAt: null,
+                  familyMemberships: {
+                    some: { familyId: baby.familyId, status: "active", deletedAt: null, role: { in: ["admin", "member"] } },
+                  },
+                },
+              },
+            });
+            if (otherAdmins === 0) {
+              throw new ApiError(409, "LAST_BABY_ADMIN_PROTECTION", "Cannot demote the last active baby administrator");
+            }
+          }
+        }
         await tx.babyMember.update({
           where: { id: existingBabyMember.id },
           data: {
@@ -1335,6 +1367,7 @@ export class FamilyBabyService {
 
       // 3. Target BabyMember check
       const targetBabyMember = await tx.babyMember.findUnique({
+        include: { user: { select: { username: true } } },
         where: {
           uq_baby_members_user_baby: {
             userId: targetUserId,
@@ -1346,6 +1379,7 @@ export class FamilyBabyService {
       if (!targetBabyMember || targetBabyMember.status !== "active" || targetBabyMember.deletedAt !== null) {
         throw new ApiError(404, "MEMBER_NOT_FOUND", "Caregiver is not actively assigned to this baby");
       }
+      protectSystemMembership(principal.userId, targetUserId, targetBabyMember.user.username);
 
       // 4. Last active baby admin safeguard
       const allBabyMembers = await tx.babyMember.findMany({
@@ -1399,7 +1433,8 @@ export class FamilyBabyService {
         })),
       );
 
-      if (!allowed) {
+      const selfExit = isSelf && isSystemAdmin(principal.username) && targetBabyMember.role !== "admin";
+      if (!allowed && !selfExit) {
         throw new ApiError(
           409,
           "LAST_BABY_ADMIN_PROTECTION",

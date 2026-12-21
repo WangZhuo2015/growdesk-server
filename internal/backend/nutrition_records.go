@@ -220,6 +220,25 @@ func nutritionRecordChange(d careSpec, op string, entity Object) (recordChange, 
 	return recordChange{Entity: entity, Payload: payload, Summary: label + ": " + name, OccurredAt: occurred}, nil
 }
 
+func validateNutritionProduct(ctx context.Context, tx pgx.Tx, d careSpec, scope Scope, values, existing Object) error {
+	if d.Kind != "supplement" {
+		return nil
+	}
+	productID, present := values["product_id"]
+	if !present && existing != nil {
+		productID = existing["product_id"]
+	}
+	if productID == nil {
+		return nil
+	}
+	var found string
+	err := tx.QueryRow(ctx, `SELECT id FROM supplement_products WHERE id=$1 AND family_id=$2 AND deleted_at IS NULL FOR SHARE`, text(productID), scope.FamilyID).Scan(&found)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return apiError(400, "SUPPLEMENT_PRODUCT_NOT_FOUND", "Supplement product does not belong to the family or has been deleted")
+	}
+	return err
+}
+
 func (s *Server) mutateNutritionRecord(ctx context.Context, r *Request, d careSpec, op string) (Result, error) {
 	scope, err := babyScope(ctx, s.DB, r.Principal.UserID, r.Params["babyId"], true)
 	if err != nil {
@@ -252,7 +271,12 @@ func (s *Server) mutateNutritionRecord(ctx context.Context, r *Request, d careSp
 	}
 	entity, err := s.executeRecordCommand(ctx, r, recordCommand{
 		Scope: scope, Kind: d.Kind, ID: id, Operation: op, Key: key, RequestHash: hash, PayloadHash: digest, BaseVersion: version,
-		Apply: func(ctx context.Context, tx pgx.Tx, _ Object, nextVersion int64) (recordChange, error) {
+		Apply: func(ctx context.Context, tx pgx.Tx, existing Object, nextVersion int64) (recordChange, error) {
+			if op != "delete" {
+				if err := validateNutritionProduct(ctx, tx, d, scope, values, existing); err != nil {
+					return recordChange{}, err
+				}
+			}
 			now := time.Now().UTC()
 			values["version"], values["updated_at"] = nextVersion, now
 			var row Object

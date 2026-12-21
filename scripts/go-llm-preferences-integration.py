@@ -206,16 +206,34 @@ def preference_tests(base: str, owned, stamp: str):
     if sorted(saved, key=lambda item: item["feature"]) != sorted(expected, key=lambda item: item["feature"]):
         raise AssertionError("concurrent preference writes did not preserve their independent selections")
 
+    chat = expected[0]
+    for effort in ("low", "medium", "high", "xhigh", "max"):
+        candidate = {**chat, "reasoningEffort": effort}
+        if save(candidate) != candidate:
+            raise AssertionError("supported reasoning effort did not persist: " + effort)
+    with_effort = {**chat, "reasoningEffort": "high"}
+    if save(with_effort) != with_effort:
+        raise AssertionError("reasoning effort did not persist")
+    if save(chat) != with_effort:
+        raise AssertionError("omitting effort did not preserve the saved value")
+    if save({**chat, "reasoningEffort": None}) != chat:
+        raise AssertionError("explicit null did not clear reasoning effort")
+    expect(base, "PUT", path, 400, {**chat, "reasoningEffort": "none"}, token_a)
+    expect(base, "PUT", path, 400, {**chat, "feature": "tips", "reasoningEffort": "max"}, token_a)
+    expected[0] = {**chat, "reasoningEffort": "max"}
+    if save(expected[0]) != expected[0]:
+        raise AssertionError("max reasoning effort did not persist")
+
     initial_b = expect(base, "GET", path, 200, token=token_b)["data"]["preferences"]
     if initial_b:
         raise AssertionError("new second user saw another tenant's preferences")
     b_chat = {"feature": "chat", "source": "api", "profileId": "test_profile_b", "modelId": "test_model_b"}
-    expect(base, "PUT", path, 200, b_chat, token_b)
+    expect(base, "PUT", path, 403, b_chat, token_b)
     a_before_restart = expect(base, "GET", path, 200, token=token_a)["data"]["preferences"]
     b_before_restart = expect(base, "GET", path, 200, token=token_b)["data"]["preferences"]
     if sorted(a_before_restart, key=lambda item: item["feature"]) != sorted(expected, key=lambda item: item["feature"]):
         raise AssertionError("user A's per-feature selections were lost or overwritten")
-    if b_before_restart != [b_chat]:
+    if b_before_restart:
         raise AssertionError("user B's selection was not isolated")
 
     forged_owner = {**expected[0], "userId": user_b["user"]["id"]}
@@ -229,20 +247,20 @@ def preference_tests(base: str, owned, stamp: str):
 
     wrong_audience = sign_wrong_audience_token(owned.jwt, user_a["user"]["id"], user_a["sessionId"])
     expect(base, "GET", path, 401, token=wrong_audience)
-    expect(base, "PUT", path, 401, {**expected[0], "feature": "search"}, token=wrong_audience)
+    expect(base, "PUT", path, 401, {**chat, "feature": "search"}, token=wrong_audience)
     print("PASS real Go HTTP: authenticated user isolation and MCP audience rejection", flush=True)
     print("PASS five independent selections saved concurrently: chat, daily_summary, tips, voice, medical_ocr", flush=True)
     print("PASS forged owner and provider credential/endpoint fields rejected", flush=True)
-    return token_a, token_b, expected, b_chat
+    return token_a, token_b, expected
 
 
-def restart_readback(base: str, token_a: str, token_b: str, expected, b_chat) -> None:
+def restart_readback(base: str, token_a: str, token_b: str, expected) -> None:
     path = "/api/v1/web/ai/preferences"
     a_values = expect(base, "GET", path, 200, token=token_a)["data"]["preferences"]
     b_values = expect(base, "GET", path, 200, token=token_b)["data"]["preferences"]
     if sorted(a_values, key=lambda item: item["feature"]) != sorted(expected, key=lambda item: item["feature"]):
         raise AssertionError("user A's selections changed across the Go process restart")
-    if b_values != [b_chat]:
+    if b_values:
         raise AssertionError("user B's selection changed across the Go process restart")
 
 
@@ -293,8 +311,20 @@ def main() -> int:
         temp_dir = build_dir
         binary = build_dir / "growdesk-api"
         build_env = {key: os.environ[key] for key in ALLOWED_ENV if key in os.environ}
+        # All integration accounts must start with test_. Substitute only the
+        # designated name in this temporary test build, never in the checkout.
+        stamp = f"{int(time.time())}_{secrets.token_hex(4)}"
+        source = ROOT / "internal/backend/system_role.go"
+        owner = 'const systemAdminUsername = "wangzhuo"'
+        original = source.read_text()
+        if original.count(owner) != 1:
+            raise RuntimeError("unexpected model settings policy")
+        replacement = build_dir / source.name
+        replacement.write_text(original.replace(owner, f'const systemAdminUsername = "test_llm_preferences_a_{stamp}"'))
+        overlay = build_dir / "overlay.json"
+        overlay.write_text(json.dumps({"Replace": {str(source): str(replacement)}}))
         build = subprocess.run(
-            ["go", "build", "-trimpath", "-o", str(binary), "./cmd/growdesk-api"],
+            ["go", "build", "-overlay", str(overlay), "-trimpath", "-o", str(binary), "./cmd/growdesk-api"],
             cwd=ROOT,
             env=build_env,
             stdout=subprocess.PIPE,
@@ -304,7 +334,7 @@ def main() -> int:
         )
         if build.returncode != 0:
             raise RuntimeError(f"Go API build failed (exit={build.returncode})")
-        print(f"PASS Go API build from selected source root: {ROOT}", flush=True)
+        print(f"PASS Go test build with test_ designated account from source root: {ROOT}", flush=True)
 
         stage = "owned PostgreSQL/Redis"
         OwnedEnvironment = load_owned_environment_class(ROOT)
@@ -312,8 +342,7 @@ def main() -> int:
         owned.start()
         stage = "Go API process and HTTP assertions"
         base, proc, _ = start_go_process(owned, binary)
-        stamp = f"{int(time.time())}_{secrets.token_hex(4)}"
-        token_a, token_b, expected, b_chat = preference_tests(base, owned, stamp)
+        token_a, token_b, expected = preference_tests(base, owned, stamp)
 
         stage = "Go OS process restart"
         stop_go_process(proc)
@@ -321,7 +350,7 @@ def main() -> int:
             raise AssertionError("old Go API process remained alive after SIGTERM")
         print("PASS old Go API OS process stopped cleanly", flush=True)
         restarted_base, _, _ = start_go_process(owned, binary)
-        restart_readback(restarted_base, token_a, token_b, expected, b_chat)
+        restart_readback(restarted_base, token_a, token_b, expected)
         print("PASS fresh Go API OS process read back persisted per-user selections", flush=True)
         print("PASS no model provider calls; only test profile/model identifiers were persisted", flush=True)
         exit_code = 0

@@ -135,20 +135,9 @@ func (s *Server) prepareRecordCommand(principal Principal, scope Scope, kind, id
 					return recordChange{}, err
 				}
 			}
-			if kind == "supplement" {
-				product, present := values["product_id"]
-				if !present && existing != nil {
-					product = existing["product_id"]
-				}
-				if product != nil {
-					var found string
-					err := tx.QueryRow(ctx, `SELECT id FROM supplement_products WHERE id=$1 AND family_id=$2 AND deleted_at IS NULL FOR SHARE`, text(product), scope.FamilyID).Scan(&found)
-					if errors.Is(err, pgx.ErrNoRows) {
-						return recordChange{}, apiError(400, "SUPPLEMENT_PRODUCT_NOT_FOUND", "Supplement product does not belong to the family")
-					}
-					if err != nil {
-						return recordChange{}, err
-					}
+			if operation != "delete" {
+				if err := validateNutritionProduct(ctx, tx, d, scope, values, existing); err != nil {
+					return recordChange{}, err
 				}
 			}
 		}
@@ -194,34 +183,72 @@ func (s *Server) prepareRecordCommand(principal Principal, scope Scope, kind, id
 	return command, nil
 }
 
-func syncPayload(kind, op string, payload Object, created string) Object {
+func sameSyncJSON(left, right any) bool {
+	leftJSON, leftErr := jsonBytes(left)
+	rightJSON, rightErr := jsonBytes(right)
+	return leftErr == nil && rightErr == nil && bytes.Equal(leftJSON, rightJSON)
+}
+
+func syncPayload(kind, op string, payload Object, created string, location *time.Location) (Object, error) {
 	body := copyObject(payload)
-	alias := func(target string, names ...string) {
-		for _, name := range append(names, target) {
-			if value, ok := payload[name]; ok && value != nil && text(value) != "" {
-				body[target] = value
-				return
+	alias := func(target string, names ...string) error {
+		value, present := payload[target]
+		for _, name := range names {
+			aliasValue, exists := payload[name]
+			if !exists {
+				continue
 			}
+			if present && !sameSyncJSON(value, aliasValue) {
+				return apiError(400, "SYNC_ALIAS_CONFLICT", "Conflicting values for sync payload fields "+target+" and "+name)
+			}
+			if !present {
+				value, present = aliasValue, true
+				body[target] = aliasValue
+			}
+			delete(body, name)
 		}
+		return nil
 	}
 	switch kind {
 	case "feeding":
-		alias("feedingType", "type")
-		alias("occurredAt", "timestamp")
+		if err := alias("feedingType", "type"); err != nil {
+			return nil, err
+		}
+		if err := alias("occurredAt", "timestamp"); err != nil {
+			return nil, err
+		}
 	case "sleep":
-		alias("sleepType", "type")
-		alias("startedAt", "startTime")
-		alias("endedAt", "endTime")
+		if err := alias("sleepType", "type"); err != nil {
+			return nil, err
+		}
+		if err := alias("startedAt", "startTime"); err != nil {
+			return nil, err
+		}
+		if err := alias("endedAt", "endTime"); err != nil {
+			return nil, err
+		}
 	case "diaper":
-		alias("diaperType", "type")
-		alias("occurredAt", "timestamp")
+		if err := alias("diaperType", "type"); err != nil {
+			return nil, err
+		}
+		if err := alias("occurredAt", "timestamp"); err != nil {
+			return nil, err
+		}
 	case "food":
-		alias("recordDate", "date")
+		if err := alias("recordDate", "date"); err != nil {
+			return nil, err
+		}
 	case "supplement":
-		alias("supplementName", "name")
-		alias("occurredAt", "timestamp")
+		if err := alias("supplementName", "name"); err != nil {
+			return nil, err
+		}
+		if err := alias("occurredAt", "timestamp"); err != nil {
+			return nil, err
+		}
 	case "growth":
-		alias("measurementDate", "date")
+		if err := alias("measurementDate", "date"); err != nil {
+			return nil, err
+		}
 	}
 	if op == "create" {
 		defaults := Object{"occurredAt": created}
@@ -233,17 +260,33 @@ func syncPayload(kind, op string, payload Object, created string) Object {
 		case "diaper":
 			defaults["diaperType"] = "both"
 		case "food":
-			defaults = Object{"recordDate": created[:10], "mealType": "lunch", "foodItemIds": []any{}}
+			defaults = Object{"mealType": "lunch", "foodItemIds": []any{}}
 		case "supplement":
 			defaults["supplementName"] = "Supplement"
 		case "growth":
-			defaults = Object{"measurementDate": created[:10]}
+			defaults = Object{}
+		}
+		if (kind == "food" && payloadDateMissing(payload, "recordDate", "date")) || (kind == "growth" && payloadDateMissing(payload, "measurementDate", "date")) {
+			dateSource := created
+			if occurredAt := body["occurredAt"]; occurredAt != nil && text(occurredAt) != "" {
+				dateSource = text(occurredAt)
+			}
+			if location == nil {
+				location = time.UTC
+			}
+			dateTime, err := asTime(dateSource)
+			if err != nil {
+				return nil, invalid("Invalid sync record date source")
+			}
+			if kind == "food" {
+				defaults["recordDate"] = dateTime.In(location).Format("2006-01-02")
+			} else {
+				defaults["measurementDate"] = dateTime.In(location).Format("2006-01-02")
+			}
 		}
 		for key, value := range defaults {
-			if body[key] == nil || text(body[key]) == "" {
-				if _, exists := body[key]; !exists {
-					body[key] = value
-				}
+			if _, exists := body[key]; !exists {
+				body[key] = value
 			}
 		}
 	}
@@ -257,7 +300,13 @@ func syncPayload(kind, op string, payload Object, created string) Object {
 			body[key] = strconv.FormatFloat(v, 'f', -1, 64)
 		}
 	}
-	return body
+	return body, nil
+}
+
+func payloadDateMissing(payload Object, canonical, alias string) bool {
+	_, hasCanonical := payload[canonical]
+	_, hasAlias := payload[alias]
+	return !hasCanonical && !hasAlias
 }
 func (s *Server) registerSyncCommands() {
 	s.Register("executeSyncCommands", false, s.executeNativeSyncCommands)
@@ -338,12 +387,19 @@ func (s *Server) executeNativeSyncCommand(ctx context.Context, r *Request, cmd O
 	operation, kind := text(cmd["operation"]), commandKind(text(cmd["entityType"]))
 	var hashVersion any
 	version := int64(1)
-	if cmd["baseVersion"] != nil {
+	baseVersion, hasBaseVersion := cmd["baseVersion"]
+	if !hasBaseVersion {
+		return recordOutcome{}, apiError(400, "INVALID_BASE_VERSION", "baseVersion is required")
+	}
+	if baseVersion != nil {
 		version, err = syncPosition(text(cmd["baseVersion"]))
 		if err != nil {
 			return recordOutcome{}, err
 		}
 		hashVersion = version
+	}
+	if operation != "create" && (baseVersion == nil || version < 1) {
+		return recordOutcome{}, apiError(400, "INVALID_BASE_VERSION", "Non-create commands require a positive baseVersion")
 	}
 	encoded, err := jsOrderedJSON(raw)
 	if err != nil {
@@ -357,7 +413,21 @@ func (s *Server) executeNativeSyncCommand(ctx context.Context, r *Request, cmd O
 	if err != nil {
 		return recordOutcome{}, err
 	}
-	body := syncPayload(kind, operation, obj(cmd["payload"]), text(cmd["clientCreatedAt"]))
+	location := time.UTC
+	if operation == "create" && (kind == "food" || kind == "growth") {
+		var zone string
+		if err := s.DB.QueryRow(ctx, `SELECT timezone FROM families WHERE id=$1 AND deleted_at IS NULL`, scope.FamilyID).Scan(&zone); err != nil {
+			return recordOutcome{}, err
+		}
+		location, err = time.LoadLocation(zone)
+		if err != nil {
+			return recordOutcome{}, apiError(500, "INVALID_TIMEZONE", "Family timezone is invalid")
+		}
+	}
+	body, err := syncPayload(kind, operation, obj(cmd["payload"]), text(cmd["clientCreatedAt"]), location)
+	if err != nil {
+		return recordOutcome{}, err
+	}
 	command, err := s.prepareRecordCommand(r.Principal, scope, kind, text(cmd["entityId"]), operation, text(cmd["commandId"]), hash, digest, version, body, "manual")
 	if err != nil {
 		return recordOutcome{}, err

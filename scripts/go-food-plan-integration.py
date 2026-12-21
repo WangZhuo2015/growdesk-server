@@ -49,6 +49,13 @@ class FoodPlanScenario(DOMAIN.Scenario):
             'name': 'Test Plan Baby', 'birthDate': '2026-01-02', 'gender': 'girl'}, owner)['data']['id'], 'baby')
         path = f'/api/v1/babies/{bid}/food-plan'
         initial_state = self.state(fid)
+
+        def expected_state(writes):
+            if runtime != 'go':
+                return initial_state
+            return {**initial_state, 'cursor': str(int(initial_state['cursor']) + writes),
+                    'changes': initial_state['changes'] + writes}
+
         self.call('GET', path, 401, observe='authentication required')
         self.call('GET', path, 403, token=outsider)
         initial = self.observe_plan('absent plan', self.call('GET', path, 200, token=owner))
@@ -82,7 +89,7 @@ class FoodPlanScenario(DOMAIN.Scenario):
         try:
             self.call('PUT', path, 500, {'baseVersion': '1', 'planData': {'leak': True}}, owner, observe='failed update is not success')
             assert self.call('GET', path, 200, token=owner) == saved
-            assert self.state(fid) == initial_state
+            assert self.state(fid) == expected_state(1)
         finally:
             self.owned.sql('DROP TRIGGER test_plan_failure ON baby_food_plans; DROP FUNCTION test_plan_failure();')
 
@@ -111,7 +118,7 @@ class FoodPlanScenario(DOMAIN.Scenario):
         self.owned.sql(f"UPDATE baby_food_plans SET version=9007199254740993 WHERE baby_id='{bid}';")
         large = self.call('PUT', path, 200, {'baseVersion': '9007199254740993', 'planData': document}, owner)
         assert self.observe_plan('lossless bigint CAS', large)['version'] == '9007199254740994'
-        assert self.state(fid) == initial_state, 'food plans must not invent care cursor/change/receipt effects'
+        assert self.state(fid) == expected_state(4), 'each committed plan must publish exactly one change in Go'
         self.base = restart()
         assert self.call('GET', path, 200, token=owner) == large
         self.observe_plan('restart persistence', large)

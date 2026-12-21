@@ -151,17 +151,37 @@ func parseNativeAssistant(raw string) (nativeAIResult, error) {
 		return out, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI response exceeds the size budget", false)
 	}
 	normalized := strings.TrimSpace(raw)
-	if strings.HasPrefix(normalized, "```") && strings.HasSuffix(normalized, "```") {
-		normalized = strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(normalized, "```"), "```"))
-		normalized = strings.TrimSpace(strings.TrimPrefix(normalized, "json"))
+	structured := strings.HasPrefix(normalized, "{")
+	if strings.HasPrefix(normalized, "```") {
+		fenced := strings.TrimSpace(strings.TrimPrefix(normalized, "```"))
+		jsonFence := len(fenced) >= 4 && strings.EqualFold(fenced[:4], "json") &&
+			(len(fenced) == 4 || fenced[4] == '\n' || fenced[4] == '\r' || fenced[4] == ' ' || fenced[4] == '\t')
+		if jsonFence {
+			normalized = strings.TrimSpace(fenced[4:])
+			structured = true
+		} else if strings.HasPrefix(fenced, "{") {
+			// Keep accepting complete JSON in an unlabeled fence, while rejecting
+			// an unfinished object instead of presenting it as a plain answer.
+			normalized = fenced
+			structured = true
+		} else {
+			return out, nil
+		}
+		normalized = strings.TrimSpace(strings.TrimSuffix(normalized, "```"))
 	}
 	// Ordinary text is a supported read-only answer. Structured JSON must be
 	// a complete value before any action fields are interpreted.
 	if !json.Valid([]byte(normalized)) {
+		if structured {
+			return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI provider returned incomplete structured output", false)
+		}
 		return out, nil
 	}
 	var object Object
 	if err := decodeJSON([]byte(normalized), &object); err != nil || object == nil {
+		if structured {
+			return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI provider returned unsupported structured output", false)
+		}
 		return out, nil
 	}
 	out.Text = text(object["text"])
@@ -181,13 +201,111 @@ func parseNativeAssistant(raw string) (nativeAIResult, error) {
 	for _, item := range items {
 		a := obj(item)
 		action := nativeAIAction{ActionID: text(a["actionId"]), EntityType: text(a["entityType"]), Operation: text(a["operation"]), Summary: text(a["summary"]), Payload: obj(a["payload"])}
-		if !actionUUID.MatchString(action.ActionID) || seen[action.ActionID] || action.EntityType == "" || action.Operation == "" || action.Summary == "" || action.Payload == nil {
+		if !actionUUID.MatchString(action.ActionID) || seen[action.ActionID] || action.EntityType == "" || action.Operation == "" || action.Payload == nil {
 			return out, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "Provider returned an invalid or duplicate action", false)
 		}
 		seen[action.ActionID] = true
 		out.Actions = append(out.Actions, action)
 	}
 	return out, nil
+}
+
+func validateNativeChatFinishReason(reason string) error {
+	switch reason {
+	case "", "stop", "tool_calls":
+		return nil
+	default:
+		return providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI provider did not finish a complete response", false)
+	}
+}
+
+func parseNativeToolArguments(raw string) (nativeAIResult, error) {
+	var value any
+	if err := decodeJSON([]byte(raw), &value); err != nil {
+		return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI provider returned incomplete tool arguments", false)
+	}
+	if action := obj(value); action != nil && action["actionId"] != nil {
+		value = Object{"actions": []any{action}}
+	} else if obj(value) == nil {
+		value = Object{"actions": value}
+	}
+	encoded, err := jsonText(value)
+	if err != nil {
+		return nativeAIResult{}, err
+	}
+	result, err := parseNativeAssistant(encoded)
+	if err != nil {
+		return nativeAIResult{}, err
+	}
+	if len(result.Actions) == 0 {
+		return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI provider returned no executable actions", false)
+	}
+	return result, nil
+}
+
+func appendNativeActions(target *nativeAIResult, actions []nativeAIAction) error {
+	seen := make(map[string]bool, len(target.Actions)+len(actions))
+	for _, action := range target.Actions {
+		seen[action.ActionID] = true
+	}
+	for _, action := range actions {
+		if seen[action.ActionID] {
+			return providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI provider repeated an action identifier", false)
+		}
+		seen[action.ActionID] = true
+		target.Actions = append(target.Actions, action)
+	}
+	return nil
+}
+
+func parseNativeChatCompletion(object Object, defaultModel string, delta func(string) error) (nativeAIResult, error) {
+	if object["error"] != nil {
+		return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI provider returned an error response", false)
+	}
+	choices, ok := object["choices"].([]any)
+	if !ok || len(choices) == 0 {
+		return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI provider returned no choices", false)
+	}
+	choice := obj(choices[0])
+	reason := text(choice["finish_reason"])
+	if err := validateNativeChatFinishReason(reason); err != nil {
+		return nativeAIResult{}, err
+	}
+	message := obj(choice["message"])
+	calls, hasCalls := message["tool_calls"].([]any)
+	if reason == "tool_calls" && (!hasCalls || len(calls) == 0) {
+		return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI provider finished a tool call without arguments", false)
+	}
+	content := text(message["content"])
+	result, err := parseNativeAssistant(content)
+	if err != nil {
+		return result, err
+	}
+	if result.Text == "" {
+		result.Text = content
+	}
+	if hasCalls && len(calls) > 0 {
+		arguments := strings.Builder{}
+		for _, call := range calls {
+			arguments.WriteString(text(obj(obj(call)["function"])["arguments"]))
+		}
+		parsed, err := parseNativeToolArguments(arguments.String())
+		if err != nil {
+			return nativeAIResult{}, err
+		}
+		if err = appendNativeActions(&result, parsed.Actions); err != nil {
+			return nativeAIResult{}, err
+		}
+	}
+	result.Usage = obj(object["usage"])
+	result.Model = text(object["model"])
+	if result.Model == "" {
+		result.Model = defaultModel
+	}
+	if delta != nil && result.Text != "" {
+		err = delta(result.Text)
+	}
+	return result, err
 }
 
 func callNativeAI(ctx context.Context, c nativeProviderConfig, sessionID, babyID, message string, attachments []string, delta func(string) error) (nativeAIResult, error) {
@@ -282,27 +400,7 @@ func callNativeAI(ctx context.Context, c nativeProviderConfig, sessionID, babyID
 	if err = decodeJSON(body, &object); err != nil {
 		return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI provider returned malformed JSON", false)
 	}
-	choices, ok := object["choices"].([]any)
-	if !ok || len(choices) == 0 {
-		return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI provider returned no choices", false)
-	}
-	content := text(obj(obj(choices[0])["message"])["content"])
-	result, err := parseNativeAssistant(content)
-	if err != nil {
-		return result, err
-	}
-	if result.Text == "" {
-		result.Text = content
-	}
-	result.Usage = obj(object["usage"])
-	result.Model = text(object["model"])
-	if result.Model == "" {
-		result.Model = c.Model
-	}
-	if delta != nil && result.Text != "" {
-		err = delta(result.Text)
-	}
-	return result, err
+	return parseNativeChatCompletion(object, c.Model, delta)
 }
 
 // Stream chunks are processed as they arrive. The byte, line and aggregate
@@ -316,6 +414,7 @@ func readNativeAIStream(reader io.Reader, delta func(string) error) (nativeAIRes
 	var usage Object
 	var model string
 	done := false
+	toolCallFinish := false
 	consume := func() error {
 		if len(frame) == 0 {
 			return nil
@@ -330,6 +429,9 @@ func readNativeAIStream(reader io.Reader, delta func(string) error) (nativeAIRes
 		if err := decodeJSON([]byte(data), &object); err != nil {
 			return providerFailure("AI_PROVIDER_INVALID_RESPONSE", "Malformed AI streaming JSON", false)
 		}
+		if object["error"] != nil {
+			return providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI provider returned an error response", false)
+		}
 		if value := obj(object["usage"]); value != nil {
 			usage = value
 		}
@@ -340,7 +442,16 @@ func readNativeAIStream(reader io.Reader, delta func(string) error) (nativeAIRes
 		if len(choices) == 0 {
 			return nil
 		}
-		chunk := obj(obj(choices[0])["delta"])
+		choice := obj(choices[0])
+		if reason := text(choice["finish_reason"]); reason != "" {
+			if err := validateNativeChatFinishReason(reason); err != nil {
+				return err
+			}
+			if reason == "tool_calls" {
+				toolCallFinish = true
+			}
+		}
+		chunk := obj(choice["delta"])
 		textDelta := text(chunk["content"])
 		content.WriteString(textDelta)
 		if calls, ok := chunk["tool_calls"].([]any); ok {
@@ -381,6 +492,9 @@ func readNativeAIStream(reader io.Reader, delta func(string) error) (nativeAIRes
 	if !done {
 		return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI stream ended without its completion marker", true)
 	}
+	if toolCallFinish && arguments.Len() == 0 {
+		return nativeAIResult{}, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "AI provider finished a tool call without arguments", false)
+	}
 	result, err := parseNativeAssistant(content.String())
 	if err != nil {
 		return result, err
@@ -391,22 +505,13 @@ func readNativeAIStream(reader io.Reader, delta func(string) error) (nativeAIRes
 	result.Usage = usage
 	result.Model = model
 	if arguments.Len() > 0 {
-		var tool any
-		if err := decodeJSON([]byte(arguments.String()), &tool); err != nil {
-			return result, providerFailure("AI_PROVIDER_INVALID_RESPONSE", "Malformed AI tool arguments", false)
-		}
-		if obj(tool) == nil {
-			tool = Object{"actions": tool}
-		}
-		raw, err := jsonText(tool)
+		parsed, err := parseNativeToolArguments(arguments.String())
 		if err != nil {
 			return result, err
 		}
-		parsed, err := parseNativeAssistant(raw)
-		if err != nil {
-			return result, err
+		if err = appendNativeActions(&result, parsed.Actions); err != nil {
+			return nativeAIResult{}, err
 		}
-		result.Actions = parsed.Actions
 	}
 	return result, nil
 }

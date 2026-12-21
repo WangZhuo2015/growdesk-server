@@ -1,0 +1,5 @@
+#!/bin/sh
+for job in postgres minio verify; do
+    file="/var/lib/growdesk-backup-alerts/$job"
+    if [ -s "$file" ]; then cat "$file"; fi
+done

@@ -40,6 +40,10 @@ var careSpecs = []careSpec{
 		{"diaperType", "diaper_type", "text", nil}, {"occurredAt", "occurred_at", "time", nil},
 		{"poopColor", "poop_color", "text", nil}, {"poopConsistency", "poop_consistency", "text", nil}, {"notes", "notes", "text", nil},
 	}},
+	{"medication", "medication_records", "MedicationRecord", "administered_at", []careField{
+		{"medicineName", "medicine_name", "text", nil}, {"doseAmount", "dose_amount", "number", nil},
+		{"doseUnit", "dose_unit", "text", nil}, {"administeredAt", "administered_at", "time", nil}, {"notes", "notes", "text", nil},
+	}},
 }
 
 func (s *Server) registerCare() {
@@ -74,7 +78,7 @@ func parseWireVersion(value string) (int64, error) {
 // Sleep/diaper legacy DELETE endpoints omit a query schema and default to
 // version 1. Keep that protocol without ever substituting the current version.
 func careBaseVersion(d careSpec, op, raw string) (int64, error) {
-	if d.Kind == "feeding" {
+	if d.Kind == "feeding" || d.Kind == "medication" {
 		return parseWireVersion(raw)
 	}
 	if op == "delete" && raw == "" {
@@ -123,6 +127,39 @@ func normalizedCareValue(field careField, value any) (any, error) {
 		return v, nil
 	}
 	return value, nil
+}
+
+// validRecordDecimal prevents PostgreSQL numeric columns from silently rounding
+// a value that the caller supplied. Extra trailing zeroes do not add precision.
+func validRecordDecimal(raw string, scale int) bool {
+	if raw == "" || scale < 0 || strings.HasPrefix(raw, "-") || strings.HasPrefix(raw, "+") {
+		return false
+	}
+	integerPart, fraction, hasFraction := strings.Cut(raw, ".")
+	if integerPart == "" || (hasFraction && fraction == "") {
+		return false
+	}
+	for _, digit := range integerPart {
+		if digit < '0' || digit > '9' {
+			return false
+		}
+	}
+	if hasFraction {
+		for _, digit := range fraction {
+			if digit < '0' || digit > '9' {
+				return false
+			}
+		}
+		fraction = strings.TrimRight(fraction, "0")
+		if len(fraction) > scale {
+			return false
+		}
+	}
+	integerDigits := strings.TrimLeft(integerPart, "0")
+	if integerDigits == "" {
+		return true
+	}
+	return len(integerDigits) <= 7
 }
 
 func careRequestHash(d careSpec, op string, scope Scope, id string, version int64, body Object) (string, error) {
@@ -175,9 +212,26 @@ func careValues(d careSpec, body Object, create bool) (Object, error) {
 					return nil, invalid("Invalid " + field.Wire)
 				}
 				value = t.Truncate(time.Millisecond)
+			case "number":
+				n, err := strconv.ParseFloat(text(value), 64)
+				if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || n <= 0 {
+					return nil, invalid("doseAmount must be positive and finite")
+				}
+				value = n
 			case "decimal":
+				raw := text(value)
+				scale := 0
+				switch field.Wire {
+				case "amountMl":
+					scale = 3
+				case "dose":
+					scale = 5
+				}
+				if !validRecordDecimal(raw, scale) {
+					return nil, invalid("Invalid decimal " + field.Wire)
+				}
 				var n pgtype.Numeric
-				if err := n.Scan(text(value)); err != nil {
+				if err := n.Scan(raw); err != nil {
 					return nil, invalid("Invalid decimal " + field.Wire)
 				}
 				value = n
@@ -218,8 +272,24 @@ func careEntity(d careSpec, row Object) Object {
 	}
 	if d.Kind == "feeding" {
 		result["amountMl"] = decimalValue(row["amount_ml"])
+		result["feedingType"] = canonicalFeedingType(text(result["feedingType"]))
 	}
 	return result
+}
+
+func canonicalFeedingType(value string) string {
+	switch value {
+	case "breast", "breast_left", "breast_right", "breast_both":
+		return "breast"
+	case "bottle", "bottle_breast_milk":
+		return "bottle"
+	case "formula", "bottle_formula":
+		return "formula"
+	case "mixed":
+		return "mixed"
+	default:
+		return "formula"
+	}
 }
 func careDTO(d careSpec, entity Object) Object {
 	result := Object{}
@@ -235,11 +305,12 @@ func careDTO(d careSpec, entity Object) Object {
 	}
 	result["version"] = text(entity["version"])
 	switch d.Kind {
-	case "feeding":
-		v := text(result["feedingType"])
-		if v != "breast" && v != "bottle" && v != "formula" && v != "mixed" {
-			result["feedingType"] = "formula"
+	case "medication":
+		if safety, present := entity["safety"]; present {
+			result["safety"] = safety
 		}
+	case "feeding":
+		result["feedingType"] = canonicalFeedingType(text(result["feedingType"]))
 	case "sleep":
 		v := text(result["sleepType"])
 		if v != "nap" && v != "night" {
@@ -297,6 +368,18 @@ func (s *Server) listCare(ctx context.Context, r *Request, d careSpec) (Result, 
 		if t, id, valid := decodeCareCursor(r.HTTP.URL.Query().Get("cursor")); valid {
 			args = append(args, t, id)
 			where += " AND (" + clock + ",id)<($3,$4)"
+		}
+		if d.Kind == "medication" {
+			for _, bound := range []struct{ key, comparison string }{{"from", ">="}, {"to", "<"}} {
+				if raw := r.HTTP.URL.Query().Get(bound.key); raw != "" {
+					t, err := time.Parse(time.RFC3339Nano, raw)
+					if err != nil {
+						return Result{}, invalid("Invalid " + bound.key)
+					}
+					args = append(args, t)
+					where += " AND " + clock + bound.comparison + "$" + strconv.Itoa(len(args))
+				}
+			}
 		}
 		limit := pageLimit(r)
 		args = append(args, limit+1)
@@ -374,6 +457,16 @@ func legacyCareReplay(ctx context.Context, q Querier, d careSpec, scope Scope, k
 }
 
 func validateCareMutation(ctx context.Context, q Querier, d careSpec, scope Scope, id, op string, body, values, existing Object) error {
+	if d.Kind == "medication" && op != "delete" {
+		for _, field := range []string{"medicine_name", "dose_unit"} {
+			if value, supplied := values[field]; supplied && strings.TrimSpace(text(value)) == "" {
+				return invalid("Medication name and dose unit must contain text")
+			}
+		}
+		if t, ok := values["administered_at"].(time.Time); ok && t.After(time.Now()) {
+			return invalid("administeredAt must be a past or current administration")
+		}
+	}
 	if product := text(body["formulaProductId"]); product != "" && d.Kind == "feeding" {
 		var productID string
 		err := q.QueryRow(ctx, `SELECT id FROM formula_products WHERE id=$1 AND family_id=$2 AND deleted_at IS NULL FOR SHARE`, product, scope.FamilyID).Scan(&productID)
@@ -454,12 +547,74 @@ func careEvent(d careSpec, op string, entity Object) (Object, string, any) {
 			summary += " (in progress)"
 		}
 		return payload, summary, clock
+	case "medication":
+		for _, key := range []string{"medicineName", "doseAmount", "doseUnit", "administeredAt"} {
+			payload[key] = entity[key]
+		}
+		return payload, text(entity["medicineName"]) + " " + text(entity["doseAmount"]) + " " + text(entity["doseUnit"]), clock
 	default:
 		for _, key := range []string{"diaperType", "occurredAt", "poopColor", "poopConsistency"} {
 			payload[key] = entity[key]
 		}
 		return payload, prefix + text(entity["diaperType"]), clock
 	}
+}
+
+func medicationSafetyInputSummary(body Object, options medicationSafetyOptions) Object {
+	result := Object{}
+	if _, present := body["acknowledgeActualAdministration"]; present {
+		result["acknowledgeActualAdministration"] = options.Acknowledged
+	}
+	if _, present := body["weightKg"]; present {
+		result["weightKg"] = options.WeightKg
+	}
+	return result
+}
+
+func medicationSafetyInputsMatch(stored, requested Object) bool {
+	for _, key := range []string{"acknowledgeActualAdministration", "weightKg"} {
+		left, leftPresent := stored[key]
+		right, rightPresent := requested[key]
+		if leftPresent != rightPresent {
+			return false
+		}
+		if !leftPresent {
+			continue
+		}
+		if key == "acknowledgeActualAdministration" {
+			leftBool, leftOK := left.(bool)
+			rightBool, rightOK := right.(bool)
+			if !leftOK || !rightOK || leftBool != rightBool {
+				return false
+			}
+			continue
+		}
+		leftNumber, leftErr := strconv.ParseFloat(text(left), 64)
+		rightNumber, rightErr := strconv.ParseFloat(text(right), 64)
+		if leftErr != nil || rightErr != nil || leftNumber != rightNumber {
+			return false
+		}
+	}
+	return true
+}
+
+func sameMedicationSafetyBasis(original, current Object) bool {
+	if original == nil || current == nil {
+		return false
+	}
+	for _, key := range []string{"medicineName", "doseUnit"} {
+		if text(original[key]) != text(current[key]) {
+			return false
+		}
+	}
+	originalAmount, originalErr := strconv.ParseFloat(text(original["doseAmount"]), 64)
+	currentAmount, currentErr := strconv.ParseFloat(text(current["doseAmount"]), 64)
+	if originalErr != nil || currentErr != nil || originalAmount != currentAmount {
+		return false
+	}
+	originalAt, originalErr := asTime(original["administeredAt"])
+	currentAt, currentErr := asTime(current["administeredAt"])
+	return originalErr == nil && currentErr == nil && originalAt.Equal(currentAt)
 }
 
 // The record, timeline projection, family cursor/change and receipt commit as
@@ -496,12 +651,24 @@ func (s *Server) mutateCare(ctx context.Context, r *Request, d careSpec, op stri
 	if err != nil {
 		return Result{}, err
 	}
+	var safetyOptions medicationSafetyOptions
+	if d.Kind == "medication" && op != "delete" {
+		safetyOptions, err = readMedicationSafetyOptions(r.Body)
+		if err != nil {
+			return Result{}, err
+		}
+	}
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
 		return Result{}, err
 	}
 	defer rollback(tx)
-	cursor, err := lockFamily(ctx, tx, scope.FamilyID)
+	var cursor int64
+	if auth := mcpAuthFromContext(ctx); d.Kind == "medication" && auth != nil {
+		cursor, err = lockMcpMutationScope(ctx, tx, auth, scope.BabyID, scope.FamilyID)
+	} else {
+		cursor, err = lockFamily(ctx, tx, scope.FamilyID)
+	}
 	if err != nil {
 		return Result{}, err
 	}
@@ -518,7 +685,7 @@ func (s *Server) mutateCare(ctx context.Context, r *Request, d careSpec, op stri
 			return Result{}, err
 		}
 	}
-	if op == "create" {
+	if op == "create" && d.Kind != "medication" {
 		entity, err := legacyCareReplay(ctx, tx, d, scope, key, values)
 		if err != nil {
 			return Result{}, err
@@ -538,6 +705,30 @@ func (s *Server) mutateCare(ctx context.Context, r *Request, d careSpec, op stri
 		entity := obj(receipt["response_body"])
 		if entity == nil {
 			return Result{}, apiError(500, "INVALID_RECEIPT", "Stored receipt has no record")
+		}
+		verifiedMedicationSafetyInputs := false
+		if d.Kind == "medication" && op != "delete" {
+			summary := obj(receipt["result_summary"])
+			if storedOptions, present := summary["medicationSafetyOptions"]; present {
+				if !medicationSafetyInputsMatch(obj(storedOptions), medicationSafetyInputSummary(r.Body, safetyOptions)) {
+					return Result{}, reusedKey(key)
+				}
+				verifiedMedicationSafetyInputs = true
+			}
+		}
+		if d.Kind == "medication" && op == "create" {
+			row, err := one(ctx, tx, "SELECT to_jsonb(m) FROM medication_records m WHERE family_id=$1 AND baby_id=$2 AND id=$3", scope.FamilyID, scope.BabyID, text(entity["id"]))
+			if errors.Is(err, pgx.ErrNoRows) || (err == nil && row["deleted_at"] != nil) {
+				return Result{}, apiError(409, "MEDICATION_ALREADY_DELETED", "This administration was deleted")
+			}
+			if err != nil {
+				return Result{}, err
+			}
+			currentEntity := careEntity(d, row)
+			if safety := obj(entity["safety"]); verifiedMedicationSafetyInputs && safety != nil && sameMedicationSafetyBasis(entity, currentEntity) {
+				currentEntity["safety"] = safety
+			}
+			entity = currentEntity
 		}
 		if err = tx.Commit(ctx); err != nil {
 			return Result{}, err
@@ -562,6 +753,13 @@ func (s *Server) mutateCare(ctx context.Context, r *Request, d careSpec, op stri
 	}
 	if d.Kind != "feeding" {
 		if err = validateCareMutation(ctx, tx, d, scope, id, op, r.Body, values, existing); err != nil {
+			return Result{}, err
+		}
+	}
+	var medicationSafety *medicationSafetyResult
+	if d.Kind == "medication" && op != "delete" {
+		medicationSafety, err = checkMedicationMutation(ctx, tx, scope, id, safetyOptions, values, existing)
+		if err != nil {
 			return Result{}, err
 		}
 	}
@@ -592,6 +790,9 @@ func (s *Server) mutateCare(ctx context.Context, r *Request, d careSpec, op stri
 		return Result{}, err
 	}
 	entity := careEntity(d, row)
+	if medicationSafety != nil {
+		entity["safety"] = medicationSafety
+	}
 	payload, summary, clock := careEvent(d, op, entity)
 	eventAt, err := asTime(clock)
 	if err != nil {
@@ -631,11 +832,15 @@ func (s *Server) mutateCare(ctx context.Context, r *Request, d careSpec, op stri
 	if err != nil {
 		return Result{}, err
 	}
+	resultSummary := Object{"summary": summary, "familyCursor": strconv.FormatInt(cursor, 10), "version": version}
+	if medicationSafety != nil {
+		resultSummary["medicationSafetyOptions"] = medicationSafetyInputSummary(r.Body, safetyOptions)
+	}
 	responseJSON, err := jsonText(entity)
 	if err != nil {
 		return Result{}, err
 	}
-	summaryJSON, err := jsonText(Object{"summary": summary, "familyCursor": strconv.FormatInt(cursor, 10), "version": version})
+	summaryJSON, err := jsonText(resultSummary)
 	if err != nil {
 		return Result{}, err
 	}

@@ -71,11 +71,11 @@ func readNativeFamilySnapshot(ctx context.Context, q Querier, user, family, id s
 		// Retention/deletion may remove the manifest. Ownership survives in the
 		// immutable native outbox; never fall back to family-only authorization.
 		var owner string
-		e := q.QueryRow(ctx, `SELECT o.payload->'__native'->>'userId' FROM task_outbox o WHERE o.aggregate_id=$1 AND o.phase_key='native-initial'`, id).Scan(&owner)
-		if e == nil && owner != user {
+		e := q.QueryRow(ctx, `SELECT COALESCE(o.payload->'__native'->>'userId','') FROM task_outbox o WHERE o.aggregate_id=$1 AND o.phase_key='native-initial'`, id).Scan(&owner)
+		if errors.Is(e, pgx.ErrNoRows) || (e == nil && owner != user) {
 			return nil, notFound("sync_snapshot", id)
 		}
-		if e != nil && !errors.Is(e, pgx.ErrNoRows) {
+		if e != nil {
 			return nil, e
 		}
 	}
@@ -154,8 +154,12 @@ func (s *Server) buildNativeSnapshot(ctx context.Context, input nativeTaskInput)
 		}
 		out.Pages = []nativeSnapshotPage{{EntityType: "baby", Data: profiles}}
 		budget, count := 0, 0
-		for _, kind := range []string{"feeding", "sleep", "diaper", "food", "supplement", "growth", "medical", "vaccine"} {
+		for _, kind := range []string{"feeding", "sleep", "diaper", "food", "supplement", "growth", "medical", "vaccine", "medication"} {
 			table := domainRecordTables[kind]
+			// Keep medication writes on the care path that runs safety checks.
+			if kind == "medication" {
+				table = "medication_records"
+			}
 			last := ""
 			for {
 				query := "SELECT to_jsonb(t) FROM "+pgx.Identifier{table}.Sanitize()+" t WHERE family_id=$1 AND baby_id=ANY($2::text[]) AND deleted_at IS NULL AND id>$3 ORDER BY id LIMIT 100"

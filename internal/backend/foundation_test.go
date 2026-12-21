@@ -47,8 +47,22 @@ func TestContractInventory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Routes) != 165 {
+	if len(c.Routes) != 167 {
 		t.Fatalf("reference changed: %d operations", len(c.Routes))
+	}
+	for _, operationID := range []string{
+		"adminResetPassword", "getWebAiPreferences", "upsertWebAiPreference",
+		"authorizeMcpOAuth",
+		"bridgeMcpDomainRequest",
+		"getMcpOAuthClient",
+		"getMcpPrincipal",
+		"registerMcpOAuthClient",
+		"updateVaccineRecord",
+		"listMedicationRecords", "createMedicationRecord", "getMedicationRecord", "updateMedicationRecord", "deleteMedicationRecord",
+	} {
+		if c.ByID[operationID] == nil {
+			t.Errorf("merged contract is missing operation %q", operationID)
+		}
 	}
 	r, p := c.Match("GET", "/api/v1/families/invites/preview")
 	if r == nil || r.OperationID != "previewFamilyInvite" || len(p) != 0 {

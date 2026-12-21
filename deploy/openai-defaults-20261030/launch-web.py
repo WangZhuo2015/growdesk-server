@@ -11,7 +11,6 @@ env.update({
     'GROWDESK_ENV': 'production', 'GROWDESK_ENABLED': 'true', 'GROWDESK_BACKEND': 'go',
     'GROWDESK_API_URL': 'http://127.0.0.1:3081', 'GROWDESK_GO_API_URL': 'http://127.0.0.1:3081',
     'GROWDESK_AI_SETTINGS_API_URL': 'http://127.0.0.1:3092',
-    'GROWDESK_PASSPORT_API_URL': 'http://127.0.0.1:3081',
     'GROWDESK_WEB_ORIGIN': 'https://baby.zwang.fun', 'PUBLIC_BASE_URL': 'https://baby.zwang.fun',
     'NEXT_PUBLIC_APP_URL': 'https://baby.zwang.fun', 'APP_URL': 'https://baby.zwang.fun',
     'BABY_PANEL_URL': 'https://baby.zwang.fun',

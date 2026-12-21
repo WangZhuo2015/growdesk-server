@@ -4,3 +4,6 @@ evidence/**/*.log -whitespace
 
 # Unified patch context lines intentionally contain a leading space.
 evidence/tasks/OPENAI_OFFICIAL_API_20261030/diff/*.patch whitespace=-blank-at-eol,-space-before-tab
+
+evidence/tasks/FAMILY_MANAGEMENT_20261221/*.patch whitespace=-blank-at-eol,-space-before-tab
+evidence/tasks/MODEL_SETTINGS_ACCESS_20261221/*.patch whitespace=-blank-at-eol,-space-before-tab

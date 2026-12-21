@@ -14,8 +14,12 @@ func lockMcpMutationScope(ctx context.Context, tx pgx.Tx, auth *mcpAuthContext, 
 	if err := validateMcpMutationCredential(auth, babyID); err != nil {
 		return 0, err
 	}
+	ctx = withMcpAuth(ctx, auth)
 	cursor, err := lockFamily(ctx, tx, familyID)
 	if err != nil {
+		return 0, err
+	}
+	if err = revalidateMcpGrant(ctx, tx, auth); err != nil {
 		return 0, err
 	}
 	// A token can expire while this request waits for another family writer.

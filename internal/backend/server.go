@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"mime"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -140,28 +139,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "listVaccineRecords", "createVaccineRecord", "updateVaccineRecord", "deleteVaccineRecord":
 		w.Header().Add("Vary", vaccineLedgerHeader)
 	}
-	slotReleased := false
 	select {
 	case s.slots <- struct{}{}:
 		defer func() {
-			if !slotReleased {
-				<-s.slots
-			}
+			<-s.slots
 		}()
 	default:
 		w.Header().Set("Retry-After", "1")
 		s.writeError(w, apiError(503, "SERVER_BUSY", "Server concurrency limit reached"), requestID)
 		return
 	}
-	isWebSocket := strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
-	var ctx context.Context
-	var cancel context.CancelFunc
-	if isWebSocket {
-		ctx = r.Context()
-	} else {
-		ctx, cancel = context.WithTimeout(r.Context(), s.Config.RequestTimeout)
-		defer cancel()
-	}
+	ctx, cancel := context.WithTimeout(r.Context(), s.Config.RequestTimeout)
+	defer cancel()
 	r = r.WithContext(ctx)
 	body := Object(nil)
 	if route.OperationID == "deleteRecordWithSnapshot" {
@@ -190,7 +179,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			switch route.OperationID {
-			case "createGrowthMeasurement", "updateGrowthMeasurement", "createMedicalReport", "createVaccineRecord", "executeSyncCommands":
+			case "createGrowthMeasurement", "updateGrowthMeasurement", "createMedicalReport", "createVaccineRecord", "executeSyncCommands", "bridgeMcpDomainRequest":
 				rawBody = raw
 			}
 		}
@@ -231,10 +220,6 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if result.Stream != nil {
-		if isWebSocket && !slotReleased {
-			<-s.slots
-			slotReleased = true
-		}
 		if err := result.Stream(w); err != nil {
 			s.Log.Warn("stream interrupted", "operationId", route.OperationID, "requestId", requestID)
 		}

@@ -11,6 +11,8 @@ import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+import hashlib
+import hmac
 import importlib.util
 import json
 from pathlib import Path
@@ -20,6 +22,7 @@ import socket
 import subprocess
 import tempfile
 import time
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location('owned_go_tests', ROOT / 'scripts/go-integration.py')
@@ -117,6 +120,80 @@ class Scenario:
             'diaper',(SELECT COUNT(*) FROM diaper_records WHERE family_id='{family}'));""")
         return json.loads(result)
 
+    def mcp_token(self, user):
+        def encode(value):
+            return base64.urlsafe_b64encode(json.dumps(value, separators=(',', ':')).encode()).rstrip(b'=').decode()
+        header = encode({'alg': 'HS256', 'typ': 'JWT'})
+        now = int(time.time())
+        payload = encode({
+            'sub': user['user']['id'], 'sid': user['sessionId'], 'scope': 'ai:read',
+            'iss': 'growdesk-api', 'aud': 'http://127.0.0.1/mcp',
+            'iat': now, 'exp': now + 600, 'jti': 'test_mcp_preference_rejection',
+        })
+        unsigned = header + '.' + payload
+        signature = hmac.new(self.owned.jwt.encode(), unsigned.encode(), hashlib.sha256).digest()
+        return unsigned + '.' + base64.urlsafe_b64encode(signature).rstrip(b'=').decode()
+
+    def llm_preferences(self, users, interop_base=None):
+        owner, outsider = users['owner'], users['outsider']
+        owner_token, outsider_token = owner['accessToken'], outsider['accessToken']
+        path = '/api/v1/web/ai/preferences'
+        # Route auth accepts app sessions only; MCP-audience and anonymous
+        # requests must never reach a user-owned preference row.
+        expect(self.base, 'GET', path, 401)
+        expect(self.base, 'PUT', path, 401, {
+            'feature': 'chat', 'source': 'api', 'profileId': 'test_profile', 'modelId': 'test_model'})
+        mcp = self.mcp_token(owner)
+        expect(self.base, 'GET', path, 401, token=mcp)
+        expect(self.base, 'PUT', path, 401, {
+            'feature': 'chat', 'source': 'api', 'profileId': 'test_profile', 'modelId': 'test_model'}, token=mcp)
+
+        empty = self.call('GET', path, 200, token=owner_token, observe='owner LLM preferences begin empty')
+        assert empty['data'] == {'preferences': []}
+        chat = {'feature': 'chat', 'source': 'api', 'profileId': 'test_profile_owner', 'modelId': 'test_model_owner'}
+        # The general domain runner uses the unmodified application. Even a
+        # family owner cannot write model settings. The separate preferences
+        # integration exercises authorized concurrent writes and restart.
+        for token in (owner_token, outsider_token):
+            self.call('PUT', path, 403, chat, token, observe='model selection denied')
+            assert self.call('GET', path, 200, token=token)['data'] == {'preferences': []}
+
+        # Unknown ownership and credential fields are rejected by the frozen body schema.
+        expect(self.base, 'PUT', path, 400, {**chat, 'userId': outsider['user']['id']}, owner_token)
+        expect(self.base, 'PUT', path, 400, {
+            **chat, 'apiKey': 'test_secret', 'baseUrl': 'https://invalid.test',
+            'headers': {'authorization': 'test_secret'}}, owner_token)
+
+        if interop_base:
+            expect(interop_base, 'PUT', path, 403, chat, owner_token)
+            assert expect(interop_base, 'GET', path, 200, token=owner_token)['data'] == {'preferences': []}
+
+    def web_ai_claim_receipts(self, owner_token, interop_base=None):
+        session = expect(self.base, 'POST', '/api/v1/web/ai/sessions', 201, {
+            'title': 'test_claim_session', 'contextType': 'general'}, owner_token)['data']
+        self.calls += 1
+        message_id = str(uuid.uuid4())
+        message = {'id': message_id, 'role': 'user', 'content': 'test_claim_message', 'claim': True}
+        path = f"/api/v1/web/ai/sessions/{session['id']}/messages"
+
+        # In the reference run, race both independently implemented servers
+        # against the same PostgreSQL session row and global message ID.
+        bases = [self.base] * 4 if not interop_base else [self.base, self.base, interop_base, interop_base]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda base: expect(base, 'POST', path, 201, message, owner_token), bases))
+        self.calls += 4
+        assert sum(result['data'].get('created') is True for result in results) == 1, 'claim race must produce one first writer: ' + json.dumps(results)
+        assert sum(result['data'].get('created') is False for result in results) == 3, 'claim race replays must be marked false: ' + json.dumps(results)
+        assert all(result['data']['id'] == message_id for result in results)
+
+        replay_base = interop_base or self.base
+        replay = expect(replay_base, 'POST', path, 201, message, owner_token)
+        self.calls += 1
+        assert replay['data'].get('created') is False, 'cross-runtime or subsequent replay must not claim the message'
+        row_count = int(self.owned.sql(f"SELECT count(*) FROM ai_messages WHERE id='{message_id}' AND session_id='{session['id']}';"))
+        assert row_count == 1, 'message claim must have exactly one durable SQL row'
+        print('PASS Web AI claim receipt race, cross-runtime replay and single-row persistence', flush=True)
+
     def run(self, interop_base=None):
         users = {}
         for label in ('owner', 'caregiver', 'outsider'):
@@ -127,6 +204,8 @@ class Scenario:
             self.alias(value['user']['id'], label)
         owner, caregiver, outsider = (users[n]['accessToken'] for n in ('owner', 'caregiver', 'outsider'))
         uid, cid = users['owner']['user']['id'], users['caregiver']['user']['id']
+        self.llm_preferences(users, interop_base)
+        self.web_ai_claim_receipts(owner, interop_base)
         initial = self.call('GET', '/api/v1/families', 200, token=owner)
         assert len(initial['data']) == 1, 'registration must create one default family'
         self.alias(initial['data'][0]['id'], 'default_family')

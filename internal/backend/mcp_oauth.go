@@ -6,13 +6,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"math"
+	"math/big"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5"
@@ -22,6 +22,9 @@ func (s *Server) registerMcpOAuth() {
 	s.Register("getOAuthAuthorizationServerMetadata", true, s.getOAuthAuthorizationServerMetadata)
 	s.Register("getOAuthProtectedResourceMetadata", true, s.getOAuthProtectedResourceMetadata)
 	s.Register("getOAuthProtectedMcpResourceMetadata", true, s.getOAuthProtectedMcpResourceMetadata)
+	s.Register("registerMcpOAuthClient", true, s.registerMcpOAuthClient)
+	s.Register("getMcpOAuthClient", true, s.getMcpOAuthClient)
+	s.Register("authorizeMcpOAuth", false, s.authorizeMcpOAuth)
 	s.Register("exchangeMcpOAuthToken", true, s.exchangeMcpOAuthToken)
 	s.Register("revokeMcpOAuthToken", true, s.revokeMcpOAuthToken)
 	s.Register("handleMcpRpc", true, s.handleMcpRpc)
@@ -32,31 +35,30 @@ func (s *Server) oauthBaseURL() string {
 }
 
 func (s *Server) mcpResourceAudience() string {
-	if aud := os.Getenv("MCP_RESOURCE_AUDIENCE"); aud != "" {
-		return aud
-	}
 	return s.oauthBaseURL() + "/mcp"
 }
 
 func (s *Server) getOAuthAuthorizationServerMetadata(ctx context.Context, r *Request) (Result, error) {
 	base := s.oauthBaseURL()
 	return Result{Status: 200, Body: Object{
-		"issuer":                           base,
-		"authorization_endpoint":           base + "/oauth/authorize",
-		"token_endpoint":                   base + "/api/v1/mcp/oauth/token",
-		"revocation_endpoint":              base + "/api/v1/mcp/oauth/revoke",
-		"scopes_supported":                 []string{"mcp:read", "mcp:write"},
-		"response_types_supported":         []string{"code"},
-		"code_challenge_methods_supported": []string{"S256"},
+		"issuer":                                base,
+		"authorization_endpoint":                base + "/oauth/authorize",
+		"token_endpoint":                        base + "/oauth/token",
+		"revocation_endpoint":                   base + "/oauth/revoke",
+		"registration_endpoint":                 base + "/oauth/register",
+		"scopes_supported":                      allowedMcpScopeList(),
+		"response_types_supported":              []string{"code"},
+		"grant_types_supported":                 []string{"authorization_code", "refresh_token"},
+		"token_endpoint_auth_methods_supported": []string{"none", "client_secret_post", "client_secret_basic"},
+		"code_challenge_methods_supported":      []string{"S256"},
 	}}, nil
 }
 
 func (s *Server) getOAuthProtectedResourceMetadata(ctx context.Context, r *Request) (Result, error) {
-	base := s.oauthBaseURL()
 	return Result{Status: 200, Body: Object{
-		"resource":                 base,
-		"authorization_servers":    []string{base},
-		"scopes_supported":         []string{"mcp:read", "mcp:write"},
+		"resource":                 s.mcpResourceAudience(),
+		"authorization_servers":    []string{s.oauthBaseURL()},
+		"scopes_supported":         allowedMcpScopeList(),
 		"bearer_methods_supported": []string{"header"},
 	}}, nil
 }
@@ -66,68 +68,19 @@ func (s *Server) getOAuthProtectedMcpResourceMetadata(ctx context.Context, r *Re
 	return Result{Status: 200, Body: Object{
 		"resource":                 s.mcpResourceAudience(),
 		"authorization_servers":    []string{base},
-		"scopes_supported":         []string{"mcp:read", "mcp:write"},
+		"scopes_supported":         allowedMcpScopeList(),
 		"bearer_methods_supported": []string{"header"},
 	}}, nil
 }
 
-func (s *Server) exchangeMcpOAuthToken(ctx context.Context, r *Request) (Result, error) {
-	grantType := text(r.Body["grant_type"])
-	clientID := text(r.Body["client_id"])
-	if clientID == "" {
-		return Result{}, invalid("client_id is required")
-	}
-
-	scope := "baby:read baby:write"
-	switch grantType {
-	case "authorization_code":
-		code := text(r.Body["code"])
-		if code == "" {
-			return Result{}, invalid("code is required for authorization_code grant")
-		}
-	case "refresh_token":
-		refreshToken := text(r.Body["refresh_token"])
-		if refreshToken == "" {
-			return Result{}, invalid("refresh_token is required for refresh_token grant")
-		}
-	default:
-		return Result{}, apiError(400, "UNSUPPORTED_GRANT_TYPE", "grant_type is not supported")
-	}
-
-	// Issue token bound to MCP audience
-	now := time.Now().Unix()
-	claims := jwt.MapClaims{
-		"sub":   "oauth_client_" + clientID,
-		"sid":   newID(),
-		"aud":   s.mcpResourceAudience(),
-		"iss":   "growdesk-api",
-		"scope": scope,
-		"iat":   now,
-		"exp":   now + 3600,
-		"jti":   newID(),
-	}
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(s.Config.JWTSecret))
-	if err != nil {
-		return Result{}, err
-	}
-
-	return Result{Status: 200, Body: Object{
-		"access_token": token,
-		"token_type":   "Bearer",
-		"expires_in":   3600,
-		"scope":        scope,
-	}}, nil
-}
-
-func (s *Server) revokeMcpOAuthToken(ctx context.Context, r *Request) (Result, error) {
-	return ok(Object{"success": true})
-}
-
 type mcpAuthContext struct {
-	principal Principal
-	claims    jwt.MapClaims
-	scopes    map[string]bool
-	babyID    string
+	principal  Principal
+	claims     jwt.MapClaims
+	scopes     map[string]bool
+	babyID     string
+	grantID    string
+	clientID   string
+	clientName string
 }
 
 func (s *Server) authenticateMcp(ctx context.Context, r *http.Request) (*mcpAuthContext, error) {
@@ -144,41 +97,43 @@ func (s *Server) authenticateMcp(ctx context.Context, r *http.Request) (*mcpAuth
 	targetAud := s.mcpResourceAudience()
 	token, err := jwt.ParseWithClaims(tokenStr, claims, func(token *jwt.Token) (any, error) {
 		return []byte(s.Config.JWTSecret), nil
-	}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithAudience(targetAud), jwt.WithExpirationRequired())
-	if err != nil || !token.Valid {
+	}, jwt.WithValidMethods([]string{"HS256"}), jwt.WithIssuer(s.oauthBaseURL()), jwt.WithAudience(targetAud), jwt.WithExpirationRequired())
+	if err != nil || token == nil || !token.Valid || text(claims["typ"]) != "mcp_at+jwt" {
 		return nil, apiError(401, "UNAUTHORIZED", "Invalid or expired MCP access token")
 	}
 
 	sub := text(claims["sub"])
 	sid := text(claims["sid"])
-	if sub == "" {
-		return nil, apiError(401, "UNAUTHORIZED", "Invalid token subject")
+	grantID := text(claims["grant_id"])
+	clientID := text(claims["client_id"])
+	babyID := text(claims["baby_id"])
+	if sub == "" || sid == "" || grantID == "" || clientID == "" || babyID == "" || sOAuthAudienceFromClaims(claims) != targetAud {
+		return nil, apiError(401, "UNAUTHORIZED", "Invalid MCP grant identity")
 	}
 
 	p := Principal{UserID: sub, SessionID: sid}
-	// If sessionId is present, verify live session
-	if sid != "" {
-		err = s.DB.QueryRow(ctx, `SELECT u.username, d.device_label FROM device_sessions d JOIN users u ON u.id=d.user_id WHERE d.id=$1 AND d.user_id=$2 AND d.revoked_at IS NULL AND d.absolute_expires_at>NOW() AND u.deleted_at IS NULL`, sid, sub).Scan(&p.Username, &p.DeviceLabel)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, apiError(401, "SESSION_REVOKED", "Session has expired or was revoked")
-		}
-		if err != nil {
-			return nil, err
-		}
-	}
-
 	scopes := map[string]bool{}
 	for _, sc := range strings.Fields(text(claims["scope"])) {
+		if !mcpOAuthScopes[sc] {
+			return nil, apiError(401, "UNAUTHORIZED", "MCP token contains an unsupported scope")
+		}
 		scopes[sc] = true
 	}
-
-	babyID := text(claims["baby_id"])
-	return &mcpAuthContext{
+	if len(scopes) == 0 {
+		return nil, apiError(401, "UNAUTHORIZED", "MCP token has no scope")
+	}
+	auth := &mcpAuthContext{
 		principal: p,
 		claims:    claims,
 		scopes:    scopes,
 		babyID:    babyID,
-	}, nil
+		grantID:   grantID,
+		clientID:  clientID,
+	}
+	if err := revalidateMcpGrant(ctx, s.DB, auth); err != nil {
+		return nil, err
+	}
+	return auth, nil
 }
 
 func rpcError(id any, code int, message string) Result {
@@ -212,6 +167,57 @@ var mcpCreateSupplementTool = Object{
 			"idempotencyKey": Object{"type": "string", "maxLength": 128, "description": "可选重试键；缺省使用 JSON-RPC id"},
 		},
 	},
+}
+
+// Preserve the decimal spelling used in receipts. The database column is
+// numeric(12,5), so a positive value must also survive storage as positive.
+func mcpDefaultDose(args Object) (string, bool) {
+	value, supplied := args["defaultDose"]
+	if !supplied {
+		return "1", true
+	}
+	raw := text(value)
+	n, err := strconv.ParseFloat(raw, 64)
+	if err != nil || !json.Valid([]byte(raw)) || math.IsNaN(n) || math.IsInf(n, 0) || n < 0.00001 || n > 9999999.99999 {
+		return "", false
+	}
+	exact, ok := new(big.Rat).SetString(raw)
+	if !ok || !exact.Mul(exact, big.NewRat(100000, 1)).IsInt() {
+		return "", false
+	}
+	return raw, true
+}
+
+// Validate before applying defaults. A typo in a quantity must not become a
+// valid write with the default dose or unit.
+func validMcpProductArgs(args Object) bool {
+	fields := obj(obj(mcpCreateSupplementTool["inputSchema"])["properties"])
+	for key, value := range args {
+		spec := obj(fields[key])
+		switch text(spec["type"]) {
+		case "string":
+			v, ok := value.(string)
+			if !ok || (key != "notes" && strings.TrimSpace(v) == "") {
+				return false
+			}
+			if limit := integer(spec["maxLength"]); limit > 0 && int64(utf8.RuneCountInString(v)) > limit {
+				return false
+			}
+		case "number":
+			switch value.(type) {
+			case json.Number, float64:
+			default:
+				return false
+			}
+		case "object":
+			if obj(value) == nil {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return strings.TrimSpace(text(args["name"])) != ""
 }
 
 func (s *Server) handleMcpRpc(ctx context.Context, r *Request) (Result, error) {
@@ -272,8 +278,8 @@ func (s *Server) handleMcpRpc(ctx context.Context, r *Request) (Result, error) {
 			return rpcError(rpcID, -32003, "Forbidden: missing baby:write scope"), nil
 		}
 		args := obj(params["arguments"])
-		if args == nil {
-			return rpcError(rpcID, -32602, "Tool arguments must be an object"), nil
+		if !validMcpProductArgs(args) {
+			return rpcError(rpcID, -32602, "Invalid supplement product arguments"), nil
 		}
 
 		requestedBaby := strings.TrimSpace(text(args["babyId"]))
@@ -298,12 +304,9 @@ func (s *Server) handleMcpRpc(ctx context.Context, r *Request) (Result, error) {
 		}
 
 		name := strings.TrimSpace(text(args["name"]))
-		if name == "" || len(name) > 200 {
-			return rpcError(rpcID, -32602, "name must be between 1 and 200 characters"), nil
-		}
 
 		brand := strings.TrimSpace(text(args["brand"]))
-		if brand == "" {
+		if brand == "" && utf8.RuneCountInString(name) <= 100 {
 			brand = name
 		}
 		dosageForm := strings.TrimSpace(text(args["dosageForm"]))
@@ -315,31 +318,16 @@ func (s *Server) handleMcpRpc(ctx context.Context, r *Request) (Result, error) {
 			unitName = "滴"
 		}
 
-		defaultDose := "1"
-		if dVal, exists := args["defaultDose"]; exists {
-			switch v := dVal.(type) {
-			case float64:
-				if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
-					return rpcError(rpcID, -32602, "defaultDose must be a positive number"), nil
-				}
-				defaultDose = strconv.FormatFloat(v, 'f', -1, 64)
-			case json.Number:
-				num, err := v.Float64()
-				if err != nil || num <= 0 {
-					return rpcError(rpcID, -32602, "defaultDose must be a positive number"), nil
-				}
-				defaultDose = v.String()
-			case string:
-				num, err := strconv.ParseFloat(v, 64)
-				if err != nil || num <= 0 {
-					return rpcError(rpcID, -32602, "defaultDose must be a positive number"), nil
-				}
-				defaultDose = v
-			}
+		defaultDose, valid := mcpDefaultDose(args)
+		if !valid {
+			return rpcError(rpcID, -32602, "defaultDose must be a positive number within the supported range"), nil
 		}
 
 		notes := strings.TrimSpace(text(args["notes"]))
-		nutrients := normalizeMcpNutrients(args["nutrients"])
+		nutrients, valid := normalizeMcpNutrients(args["nutrients"])
+		if !valid {
+			return rpcError(rpcID, -32602, "Invalid or ambiguous nutrient entry"), nil
+		}
 		nutrientsRaw, err := json.Marshal(nutrients)
 		if err != nil {
 			return rpcError(rpcID, -32602, "Invalid nutrients payload"), nil
@@ -347,9 +335,12 @@ func (s *Server) handleMcpRpc(ctx context.Context, r *Request) (Result, error) {
 
 		rawKey := strings.TrimSpace(text(args["idempotencyKey"]))
 		if rawKey == "" {
-			rawKey = fmt.Sprint(rpcID)
+			rawKey = strings.TrimSpace(text(rpcID))
+			if rawKey == "" || len(rawKey) > 200 {
+				return rpcError(rpcID, -32602, "A request id or idempotencyKey is required"), nil
+			}
 		}
-		commandID := "mcp:create_supplement_product:" + rawKey
+		commandID := "mcp:create_supplement_product:" + mcpScopedIdempotencyKey(auth, rawKey)
 
 		// Execute mutation inside transaction
 		tx, err := s.DB.Begin(ctx)
@@ -383,10 +374,19 @@ func (s *Server) handleMcpRpc(ctx context.Context, r *Request) (Result, error) {
 			"body":      bodyForHash,
 		})
 
+		// Defaults and omitted fields have different meanings on update.
+		fields := Object{}
+		for _, k := range []string{"brand", "dosageForm", "unitName", "defaultDose", "nutrients", "notes"} {
+			if _, present := args[k]; present {
+				fields[k] = bodyForHash[k]
+			}
+		}
+		fieldHash := sha256Hex(fields)
 		// Check idempotency receipt
 		receipt, err := one(ctx, tx, `SELECT to_jsonb(i) FROM idempotency_receipts i WHERE actor_id=$1 AND scope_id=$2 AND command_id=$3`, auth.principal.UserID, scope.FamilyID, commandID)
 		if err == nil {
-			if strings.TrimSpace(text(receipt["request_hash"])) != reqHash {
+			priorFields := text(obj(receipt["result_summary"])["fieldHash"])
+			if strings.TrimSpace(text(receipt["request_hash"])) != reqHash || (priorFields != "" && priorFields != fieldHash) {
 				return rpcError(rpcID, -32602, "Idempotency key reused with different parameters"), nil
 			}
 			cached := obj(receipt["response_body"])
@@ -410,20 +410,31 @@ func (s *Server) handleMcpRpc(ctx context.Context, r *Request) (Result, error) {
 			return Result{}, err
 		}
 
-		// Find existing active product with same name
-		existing, err := one(ctx, tx, `SELECT to_jsonb(p) FROM supplement_products p WHERE family_id=$1 AND name=$2 AND deleted_at IS NULL FOR UPDATE`, scope.FamilyID, name)
+		matches, err := many(ctx, tx, `SELECT to_jsonb(p) FROM supplement_products p WHERE family_id=$1 AND name=$2 AND deleted_at IS NULL ORDER BY id LIMIT 2 FOR UPDATE`, scope.FamilyID, name)
+		if err != nil {
+			return Result{}, err
+		}
+		if len(matches) > 1 {
+			return rpcError(rpcID, -32602, "Multiple products have this name; specify a unique product name"), nil
+		}
 		now := time.Now().UTC().Truncate(time.Millisecond)
 		var productID string
 		var version int64 = 1
-		if err == nil && existing != nil {
-			productID = text(existing["id"])
-			version = integer(existing["version"]) + 1
-			_, err = tx.Exec(ctx, `UPDATE supplement_products SET brand=$1, dosage_form=$2, unit_name=$3, default_dose=$4, nutrients_json=$5::jsonb, notes=$6, is_active=true, is_archived=false, version=$7, updated_at=$8 WHERE id=$9 AND family_id=$10`,
-				brand, dosageForm, unitName, defaultDose, string(nutrientsRaw), notes, version, now, productID, scope.FamilyID)
+		if len(matches) == 1 {
+			productID = text(matches[0]["id"])
+			version, err = nextCatalogVersion(matches[0], nil)
+			if err != nil {
+				return Result{}, err
+			}
+			_, err = tx.Exec(ctx, `UPDATE supplement_products SET brand=COALESCE($1,brand), dosage_form=COALESCE($2,dosage_form),
+				unit_name=COALESCE($3,unit_name), default_dose=COALESCE($4::text::numeric,default_dose),
+				nutrients_json=COALESCE($5::jsonb,nutrients_json), notes=COALESCE($6,notes),
+				is_active=true, is_archived=false, version=$7, updated_at=$8 WHERE id=$9 AND family_id=$10`,
+				fields["brand"], fields["dosageForm"], fields["unitName"], fields["defaultDose"], fields["nutrients"], fields["notes"], version, now, productID, scope.FamilyID)
 		} else {
 			productID = newID()
 			_, err = tx.Exec(ctx, `INSERT INTO supplement_products (id, family_id, name, brand, dosage_form, unit_name, default_dose, nutrients_json, notes, is_active, is_archived, version, created_at, updated_at)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, true, false, 1, $10, $10)`,
+				VALUES ($1, $2, $3, $4, $5, $6, $7::text::numeric, $8::jsonb, $9, true, false, 1, $10, $10)`,
 				productID, scope.FamilyID, name, brand, dosageForm, unitName, defaultDose, string(nutrientsRaw), notes, now)
 		}
 		if err != nil {
@@ -436,21 +447,18 @@ func (s *Server) handleMcpRpc(ctx context.Context, r *Request) (Result, error) {
 			return Result{}, err
 		}
 		product := supplementProductDTO(prodRow)
-		product["nutrients"] = nutrients
+		product["nutrients"] = product["nutrientsJson"]
 
-		cursor++
-		if _, err = tx.Exec(ctx, `UPDATE family_sync_states SET cursor=$2, updated_at=$3 WHERE family_id=$1`, scope.FamilyID, cursor, now); err != nil {
+		if err = appendFamilyChange(ctx, tx, scope.FamilyID, "supplement_product", product); err != nil {
 			return Result{}, err
 		}
 
-		productPayload, _ := json.Marshal(product)
-		if _, err = tx.Exec(ctx, `INSERT INTO family_changes (family_id, cursor, entity_type, entity_id, version, op, payload, created_at)
-			VALUES ($1, $2, 'supplement_product', $3, $4, 'upsert', $5::jsonb, $6)`,
-			scope.FamilyID, cursor, productID, version, string(productPayload), now); err != nil {
+		productPayload, err := json.Marshal(product)
+		if err != nil {
 			return Result{}, err
 		}
 
-		summaryJSON, _ := json.Marshal(Object{"version": version, "familyCursor": strconv.FormatInt(cursor, 10)})
+		summaryJSON, _ := json.Marshal(Object{"fieldHash": fieldHash, "version": version, "familyCursor": strconv.FormatInt(cursor+1, 10)})
 		if _, err = tx.Exec(ctx, `INSERT INTO idempotency_receipts (actor_id, scope_id, command_id, request_hash, result_code, result_summary, response_body, completed_at)
 			VALUES ($1, $2, $3, $4, 200, $5::jsonb, $6::jsonb, NOW())`,
 			auth.principal.UserID, scope.FamilyID, commandID, reqHash, string(summaryJSON), string(productPayload)); err != nil {
@@ -483,10 +491,10 @@ func (s *Server) handleMcpRpc(ctx context.Context, r *Request) (Result, error) {
 	}
 }
 
-func normalizeMcpNutrients(raw any) Object {
+func normalizeMcpNutrients(raw any) (Object, bool) {
 	m := obj(raw)
 	if m == nil {
-		return Object{}
+		return Object{}, raw == nil
 	}
 	standardUnits := map[string]string{
 		"vitamin_d":   "IU",
@@ -509,7 +517,7 @@ func normalizeMcpNutrients(raw any) Object {
 	for rawKey, rawVal := range m {
 		cleanKey := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(rawKey)), "-", "_")
 		if cleanKey == "" {
-			continue
+			return nil, false
 		}
 		key := cleanKey
 		if mapped, ok := standardKeys[cleanKey]; ok {
@@ -520,42 +528,37 @@ func normalizeMcpNutrients(raw any) Object {
 			unit = "mg"
 		}
 
-		switch v := rawVal.(type) {
-		case float64:
-			if v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0) {
-				rounded := math.Round(v*100) / 100
-				result[key] = Object{"amount": rounded, "unit": unit}
-			}
-		case json.Number:
-			if f, err := v.Float64(); err == nil && f >= 0 && !math.IsNaN(f) && !math.IsInf(f, 0) {
-				rounded := math.Round(f*100) / 100
-				result[key] = Object{"amount": rounded, "unit": unit}
-			}
-		case map[string]any:
-			subObj := obj(v)
-			if subObj == nil {
-				continue
-			}
-			amtVal := subObj["amount"]
-			var amount float64 = -1
-			switch av := amtVal.(type) {
-			case float64:
-				amount = av
-			case json.Number:
-				amount, _ = av.Float64()
-			}
-			if amount < 0 || math.IsNaN(amount) || math.IsInf(amount, 0) {
-				continue
-			}
-			customUnit := strings.TrimSpace(text(subObj["unit"]))
-			if customUnit != "" {
-				unit = customUnit
-			}
-			rounded := math.Round(amount*100) / 100
-			result[key] = Object{"amount": rounded, "unit": unit}
+		if _, duplicate := result[key]; duplicate {
+			return nil, false
 		}
+		amount := rawVal
+		if entry := obj(rawVal); entry != nil {
+			for k := range entry {
+				if k != "amount" && k != "unit" {
+					return nil, false
+				}
+			}
+			amount = entry["amount"]
+			if supplied, exists := entry["unit"]; exists {
+				custom, ok := supplied.(string)
+				if !ok || strings.TrimSpace(custom) == "" {
+					return nil, false
+				}
+				unit = strings.TrimSpace(custom)
+			}
+		}
+		switch amount.(type) {
+		case float64, json.Number:
+			n, err := strconv.ParseFloat(text(amount), 64)
+			if err != nil || n < 0 || math.IsNaN(n) || math.IsInf(n, 0) {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+		result[key] = Object{"amount": amount, "unit": unit}
 	}
-	return result
+	return result, true
 }
 
 func sha256Hex(val any) string {

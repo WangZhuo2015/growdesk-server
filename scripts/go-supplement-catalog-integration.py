@@ -99,7 +99,9 @@ class SupplementScenario(DOMAIN.Scenario):
         self.call('POST', schedules, 200, {'productId': pid, 'baseVersion': 1, 'customDays': None}, owner, observe='upsert existing schedule')
         self.call('GET', schedules + '?date=2026-04-05', 200, token=owner, observe='uncompleted schedule')
         self.call('POST', f'/api/v1/babies/{bid}/records/supplement', 201, {
-            'supplementName': 'Test Vitamin', 'productId': pid, 'occurredAt': '2026-04-05T23:59:59.999Z', 'dose': '1'}, owner, 'test_supplement_completion')
+            'supplementName': 'Test Vitamin', 'productId': pid,
+            'occurredAt': '2026-04-05T23:59:59.999+08:00' if runtime == 'go' else '2026-04-05T23:59:59.999Z',
+            'dose': '1'}, owner, 'test_supplement_completion')
         observed = self.call('GET', schedules + '?date=2026-04-05', 200, token=owner, observe='completed schedule')
         assert observed['data'][0]['isCompletedToday'] is True
         assert self.call('GET', schedules + '?date=2026-04-06', 200, token=owner)['data'][0]['isCompletedToday'] is False

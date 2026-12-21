@@ -1,0 +1,31 @@
+[Unit]
+Description=GrowDesk private attachment storage
+After=local-fs.target
+Before=growdesk-api.service growdesk-mcp-api.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+User=growdesk-minio
+StateDirectory=growdesk-minio
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/growdesk-minio
+LoadCredential=admin:/etc/growdesk-minio/admin
+LoadCredential=password:/etc/growdesk-minio/password
+Environment=MINIO_ROOT_USER_FILE=%d/admin MINIO_ROOT_PASSWORD_FILE=%d/password
+Environment=MINIO_BROWSER=off MINIO_UPDATE=off MINIO_CALLHOME_ENABLE=off GOMAXPROCS=2 HOME=/var/lib/growdesk-minio
+ExecStart=/usr/local/libexec/growdesk-minio server --quiet --address 127.0.0.1:59000 /var/lib/growdesk-minio/data
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+IPAddressDeny=any
+IPAddressAllow=localhost
+UMask=0077
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

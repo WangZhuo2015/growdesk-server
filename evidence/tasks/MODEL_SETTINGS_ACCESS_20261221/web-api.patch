@@ -1,0 +1,527 @@
+diff --git a/app/api/agent/voice/route.ts b/app/api/agent/voice/route.ts
+index 00ca16e..a8978a5 100644
+--- a/app/api/agent/voice/route.ts
++++ b/app/api/agent/voice/route.ts
+@@ -1,3 +1,4 @@
++import { denyModelOverrides } from "@/lib/llm-access";
+ import { isPotentialWriteTool } from "@/lib/agent/chat-retry";
+ import { withLlmFeature, getCurrentLlmModelInfo, getCurrentLlmFeatureScope } from "@/lib/llm-context";
+ import { LlmPreferenceError } from "@/lib/llm-preferences";
+@@ -226,6 +227,8 @@ export async function POST(request: Request) {
+     }
+ 
+     const body = await request.json().catch(() => ({}));
++    const override = denyModelOverrides(new URL(request.url).searchParams) ?? denyModelOverrides(body);
++    if (override) return override;
+     let rawText = "";
+     if (typeof body === "string") {
+       rawText = body.trim();
+diff --git a/app/api/ai/backends/route.ts b/app/api/ai/backends/route.ts
+index e123aa8..15e0e0b 100644
+--- a/app/api/ai/backends/route.ts
++++ b/app/api/ai/backends/route.ts
+@@ -1,3 +1,4 @@
++import { denyModelSettings } from "@/lib/llm-access";
+ import { NextResponse } from "next/server";
+ import { requireAuth } from "@/lib/api-helpers";
+ import { listLlmBackends, resolveLlmBackendId } from "@/lib/agent";
+@@ -5,9 +6,11 @@ import { listLlmBackends, resolveLlmBackendId } from "@/lib/agent";
+ export async function GET(request: Request) {
+   const auth = await requireAuth(request);
+   if (auth.errorResponse) return auth.errorResponse;
++  const denied = denyModelSettings(auth.user);
++  if (denied) return denied;
+ 
+   return NextResponse.json({
+     default: resolveLlmBackendId(undefined),
+     backends: listLlmBackends(),
+-  });
++  }, { headers: { "Cache-Control": "no-store" } });
+ }
+diff --git a/app/api/ai/chat/route.ts b/app/api/ai/chat/route.ts
+index f4498f3..5942f42 100644
+--- a/app/api/ai/chat/route.ts
++++ b/app/api/ai/chat/route.ts
+@@ -1,3 +1,4 @@
++import { denyModelOverrides } from "@/lib/llm-access";
+ import { createHash, randomUUID } from "node:crypto";
+ import { createChatGPTBackend, ChatGPTPlanError, planErrorMessage } from "@/lib/chatgpt-plan";
+ import { NextResponse } from "next/server";
+@@ -290,8 +291,6 @@ export async function POST(request: Request) {
+     if ("errorResponse" in auth && auth.errorResponse) return auth.errorResponse;
+     const { user } = auth;
+ 
+-    return await withLlmFeature(user.id, "chat", bffSession?.accessToken, async () => {
+-
+     const ip = getClientIp(request);
+     const rateLimit = checkRateLimit(`chat:${user.id || ip}`, 20, 60_000);
+     if (!rateLimit.success) {
+@@ -302,6 +301,10 @@ export async function POST(request: Request) {
+     }
+ 
+     const body: Record<string, any> = await readJsonObject(request);
++    const override = denyModelOverrides(new URL(request.url).searchParams) ?? denyModelOverrides(body);
++    if (override) return override;
++
++    return await withLlmFeature(user.id, "chat", bffSession?.accessToken, async () => {
+     const explicitTurnId = body.turnId !== undefined;
+     const turnId = explicitTurnId ? body.turnId : randomUUID();
+     if (typeof turnId !== "string" || !CHAT_TURN_ID_PATTERN.test(turnId)) {
+diff --git a/app/api/ai/chatgpt/route.ts b/app/api/ai/chatgpt/route.ts
+index 2e85b6a..15f8987 100644
+--- a/app/api/ai/chatgpt/route.ts
++++ b/app/api/ai/chatgpt/route.ts
+@@ -1,3 +1,4 @@
++import { denyModelSettings } from "@/lib/llm-access";
+ import { NextResponse } from "next/server";
+ import { requireAuth } from "@/lib/api-helpers";
+ import { getChatGPTPlan, planErrorMessage, ChatGPTPlanError } from "@/lib/chatgpt-plan";
+@@ -17,9 +18,12 @@ async function owner(request: Request) {
+   }
+   if (GROWDESK_CONFIG.enabled) {
+     const session = await resolveBffSession(request);
+-    return session ? { user: session.user } : { errorResponse: NextResponse.json({ error: "请先登录" }, { status: 401 }) };
++    if (!session) return { errorResponse: NextResponse.json({ error: "请先登录" }, { status: 401 }) };
++    return { user: session.user, errorResponse: denyModelSettings(session.user) };
+   }
+-  return requireAuth(request);
++  const auth = await requireAuth(request);
++  if (auth.errorResponse) return auth;
++  return { user: auth.user, errorResponse: denyModelSettings(auth.user) };
+ }
+ function failure(error: unknown) {
+   return NextResponse.json({ error: error instanceof ChatGPTPlanError ? error.code : "chatgpt_unavailable", message: planErrorMessage(error) }, { status: 400, headers: { "Cache-Control": "no-store" } });
+diff --git a/app/api/ai/daily-summary/route.ts b/app/api/ai/daily-summary/route.ts
+index 9aef3b5..89d15ba 100644
+--- a/app/api/ai/daily-summary/route.ts
++++ b/app/api/ai/daily-summary/route.ts
+@@ -1,3 +1,4 @@
++import { denyModelOverrides } from "@/lib/llm-access";
+ import { llmRoute } from "@/lib/llm-route";
+ import { NextResponse } from "next/server";
+ import { requireAuth, requireBaby } from "@/lib/api-helpers";
+@@ -111,6 +112,8 @@ async function handlePOST(request: Request) {
+       const bffSession = await resolveBffSession(request);
+       if (!bffSession) return NextResponse.json({ error: "Unauthorized: 会话无效或已过期" }, { status: 401 });
+       const body = await request.json().catch(() => ({}));
++      const override = denyModelOverrides(body);
++      if (override) return override;
+       const { babyId: requestedBabyId, date: dateParam, force } = body;
+ 
+       const date = dateParam && isValidDateStr(dateParam) ? dateParam : getLocalDateStr();
+@@ -150,6 +153,8 @@ async function handlePOST(request: Request) {
+     }
+ 
+     const body = await request.json().catch(() => ({}));
++    const override = denyModelOverrides(body);
++    if (override) return override;
+     const { babyId, date: dateParam, force } = body;
+ 
+     const date = dateParam && isValidDateStr(dateParam) ? dateParam : getLocalDateStr();
+diff --git a/app/api/ai/parse-nutrition/route.ts b/app/api/ai/parse-nutrition/route.ts
+index 7c1ba2c..b362fff 100644
+--- a/app/api/ai/parse-nutrition/route.ts
++++ b/app/api/ai/parse-nutrition/route.ts
+@@ -1,3 +1,4 @@
++import { denyModelOverrides } from "@/lib/llm-access";
+ import { llmFetch } from "@/lib/llm-provenance";
+ import { llmRoute } from "@/lib/llm-route";
+ import { NextResponse } from "next/server";
+@@ -82,6 +83,8 @@ async function handlePOST(request: Request) {
+ 
+     if (contentType.includes("multipart/form-data")) {
+       const formData = await request.formData();
++      const override = denyModelOverrides(formData);
++      if (override) return override;
+       const file = formData.get("image") as File | null;
+       if (!file || file.size === 0) {
+         return NextResponse.json({ error: "请提供清晰的成分表照片" }, { status: 400 });
+@@ -101,6 +104,8 @@ async function handlePOST(request: Request) {
+       imageBase64 = buf.toString("base64");
+     } else {
+       const json = await request.json().catch(() => ({}));
++      const override = denyModelOverrides(json);
++      if (override) return override;
+       if (json.imageBase64) {
+         if (typeof json.imageBase64 !== "string" || json.imageBase64.length > 20_000_000) {
+           return NextResponse.json({ error: "图片数据过大或格式无效" }, { status: 400 });
+diff --git a/app/api/ai/parse-record/route.ts b/app/api/ai/parse-record/route.ts
+index a61207b..17fb741 100644
+--- a/app/api/ai/parse-record/route.ts
++++ b/app/api/ai/parse-record/route.ts
+@@ -1,3 +1,4 @@
++import { denyModelOverrides } from "@/lib/llm-access";
+ import { llmFetch } from "@/lib/llm-provenance";
+ import { hasCurrentLlmConfiguration } from "@/lib/llm-context";
+ import { llmRoute } from "@/lib/llm-route";
+@@ -56,6 +57,8 @@ async function handlePOST(request: Request) {
+   }
+ 
+   const body = await request.json().catch(() => ({}));
++  const override = denyModelOverrides(body);
++  if (override) return override;
+   const text = typeof body.text === "string" ? body.text.trim() : "";
+   const contextType = typeof body.contextType === "string" ? body.contextType : "general";
+   const babyId = typeof body.babyId === "string" ? body.babyId : undefined;
+diff --git a/app/api/ai/preferences/route.ts b/app/api/ai/preferences/route.ts
+index 19b0940..965c37d 100644
+--- a/app/api/ai/preferences/route.ts
++++ b/app/api/ai/preferences/route.ts
+@@ -1,3 +1,4 @@
++import { denyModelSettings } from "@/lib/llm-access";
+ import { NextResponse } from "next/server";
+ import { requireAuth } from "@/lib/api-helpers";
+ import { GROWDESK_CONFIG } from "@/lib/config";
+@@ -29,11 +30,15 @@ async function principal(request: Request, mutation: boolean): Promise<Principal
+     if (!session) {
+       return { errorResponse: NextResponse.json({ error: "请先登录", code: "UNAUTHORIZED" }, { status: 401 }) };
+     }
++    const denied = denyModelSettings(session.user);
++    if (denied) return { errorResponse: denied };
+     return { userId: session.user.id, accessToken: session.accessToken };
+   }
+ 
+   const auth = await requireAuth(request);
+   if (auth.errorResponse) return { errorResponse: auth.errorResponse };
++  const denied = denyModelSettings(auth.user);
++  if (denied) return { errorResponse: denied };
+   return { userId: auth.user.id };
+ }
+ 
+diff --git a/app/api/growth/ocr/route.ts b/app/api/growth/ocr/route.ts
+index c4ce8c5..bb33456 100644
+--- a/app/api/growth/ocr/route.ts
++++ b/app/api/growth/ocr/route.ts
+@@ -1,3 +1,4 @@
++import { denyModelOverrides } from "@/lib/llm-access";
+ import { llmFetch } from "@/lib/llm-provenance";
+ import { llmRoute } from "@/lib/llm-route";
+ import { NextResponse } from "next/server";
+@@ -37,6 +38,8 @@ async function handlePOST(request: Request) {
+ 
+     try {
+       const formData = await request.formData();
++      const override = denyModelOverrides(formData);
++      if (override) return override;
+       const file = (formData.get("image") || formData.get("file")) as File | null;
+       if (!(file instanceof File) || file.size === 0 || file.size > 20 * 1024 * 1024) {
+         return NextResponse.json({ error: "请选择不超过 20 MB 的测量记录照片" }, { status: 400 });
+@@ -183,6 +186,8 @@ async function handlePOST(request: Request) {
+   if (contentType.includes("multipart/form-data")) {
+     try {
+       const formData = await request.formData();
++      const override = denyModelOverrides(formData);
++      if (override) return override;
+       const file = formData.get("image");
+       if (!(file instanceof File) || file.size === 0) {
+         return NextResponse.json(
+diff --git a/app/api/medical/ocr/route.ts b/app/api/medical/ocr/route.ts
+index 37aa7b6..a1b07f4 100644
+--- a/app/api/medical/ocr/route.ts
++++ b/app/api/medical/ocr/route.ts
+@@ -1,3 +1,4 @@
++import { denyModelOverrides } from "@/lib/llm-access";
+ import { llmFetch, actualLlmModel } from "@/lib/llm-provenance";
+ import { llmRoute } from "@/lib/llm-route";
+ import { getCurrentLlmFeatureScope } from "@/lib/llm-context";
+@@ -60,6 +61,8 @@ async function handlePOST(request: Request) {
+ 
+     try {
+       const form = await request.formData();
++      const override = denyModelOverrides(form);
++      if (override) return override;
+       const file = (form.get("image") || form.get("file")) as File | null;
+       if (!(file instanceof File) || !file.size || file.size > 20 * 1024 * 1024) {
+         return NextResponse.json({ error: "请选择不超过 20 MB 的图片" }, { status: 400 });
+@@ -181,6 +184,8 @@ async function handlePOST(request: Request) {
+     try {
+       if (contentType.includes("multipart/form-data")) {
+         const formData = await request.formData();
++        const override = denyModelOverrides(formData);
++        if (override) return override;
+         const file = formData.get("image") as File | null;
+         if (!file || file.size === 0) {
+           return NextResponse.json({ error: "请提供清晰的单据照片" }, { status: 400 });
+@@ -203,6 +208,8 @@ async function handlePOST(request: Request) {
+         imageBase64 = buf.toString('base64');
+       } else {
+         const json = await request.json();
++        const override = denyModelOverrides(json);
++        if (override) return override;
+         if (json.imageBase64) {
+           if (typeof json.imageBase64 !== "string" || json.imageBase64.length > 20_000_000) {
+             return NextResponse.json({ error: "图片数据过大或格式无效" }, { status: 400 });
+diff --git a/lib/llm-access.ts b/lib/llm-access.ts
+new file mode 100644
+index 0000000..be49207
+--- /dev/null
++++ b/lib/llm-access.ts
+@@ -0,0 +1,38 @@
++function forbidden(error: string, code: string): Response {
++  return Response.json({ error, code }, { status: 403, headers: { "Cache-Control": "no-store" } });
++}
++
++export function canManageModelSettings(username: string | null | undefined): boolean {
++  return username === "wangzhuo";
++}
++
++/** Pass the account returned by resolveBffSession or requireAuth, never a request field. */
++export function denyModelSettings(account: { username: string }): Response | null {
++  return canManageModelSettings(account.username)
++    ? null
++    : forbidden("当前账号无权管理模型设置。", "MODEL_SETTINGS_FORBIDDEN");
++}
++
++const modelFields = new Set([
++  "model", "modelid", "modelname", "visionmodel", "textmodel", "modeloverride",
++  "backend", "backendid", "profile", "profileid", "provider", "providerid",
++  "llm", "llmmodel", "llmprofile", "llmprofileid", "llmbackend", "llmprovider",
++  "reasoning", "reasoningeffort", "effort", "gpteffort",
++  "chatgpt", "chatgptprofileid", "apikey", "baseurl",
++]);
++
++/** Inference uses persisted server-side selections, never a per-call override.
++ * Check only top-level parameters so historical messages can carry provenance.
++ */
++export function denyModelOverrides(input: unknown): Response | null {
++  if (!input || typeof input !== "object") return null;
++  const keys = input instanceof FormData || input instanceof URLSearchParams
++    ? input.keys()
++    : Object.keys(input);
++  for (const key of keys) {
++    if (modelFields.has(key.replace(/[-_]/g, "").toLowerCase())) {
++      return forbidden("请通过模型设置调整模型，AI 请求不接受临时覆盖。", "MODEL_OVERRIDE_FORBIDDEN");
++    }
++  }
++  return null;
++}
+diff --git a/lib/llm-route.ts b/lib/llm-route.ts
+index 53b862e..8b3be38 100644
+--- a/lib/llm-route.ts
++++ b/lib/llm-route.ts
+@@ -1,3 +1,4 @@
++import { denyModelOverrides } from "@/lib/llm-access";
+ import { NextResponse } from "next/server";
+ import { GROWDESK_CONFIG } from "@/lib/config";
+ import { verifyBffCsrf } from "@/lib/growdesk/csrf";
+@@ -27,6 +28,8 @@ export function llmRoute(feature: LlmFeature, handler: (request: Request) => Pro
+         if (auth.errorResponse) return auth.errorResponse;
+         owner = auth.user.id;
+       }
++      const override = denyModelOverrides(new URL(request.url).searchParams);
++      if (override) return override;
+       const rate = checkRateLimit(`llm-feature:${owner}:${feature}`, 30, 60_000);
+       if (!rate.success) return NextResponse.json({ error: "请求过于频繁，请稍后重试" }, { status: 429, headers: { "Retry-After": String(rate.resetSeconds) } });
+       const work = () => withLlmProvenance(async () => {
+diff --git a/tests/helpers/model-access.ts b/tests/helpers/model-access.ts
+new file mode 100644
+index 0000000..48544fb
+--- /dev/null
++++ b/tests/helpers/model-access.ts
+@@ -0,0 +1,15 @@
++import { readFileSync } from "node:fs";
++import vm from "node:vm";
++import { transformSync } from "esbuild";
++
++export const testModelOwner: string = "test_model_owner";
++
++// Run the production predicate with an isolated test username in route fixtures.
++// The unmodified predicate is also tested separately, without creating a user.
++const source = readFileSync(new URL("../../lib/llm-access.ts", import.meta.url), "utf8");
++const ownerLiteral = '"wangzhuo"';
++if (source.split(ownerLiteral).length !== 2) throw new Error("Expected one model settings owner literal");
++const code = transformSync(source.replace(ownerLiteral, JSON.stringify(testModelOwner)), { loader: "ts", format: "cjs" }).code;
++const testModule = { exports: {} as typeof import("../../lib/llm-access") };
++vm.runInNewContext(code, { module: testModule, exports: testModule.exports, Response, FormData, URLSearchParams });
++export const testModelAccess = testModule.exports;
+diff --git a/tests/unit/chatgpt-plan-routes.test.ts b/tests/unit/chatgpt-plan-routes.test.ts
+index af5c4da..7d93e0d 100644
+--- a/tests/unit/chatgpt-plan-routes.test.ts
++++ b/tests/unit/chatgpt-plan-routes.test.ts
+@@ -1,3 +1,4 @@
++import { testModelAccess, testModelOwner } from "../helpers/model-access";
+ import { isBridgedMethod } from "../../lib/growdesk/bridge-policy";
+ import test from "node:test";
+ import assert from "node:assert/strict";
+@@ -7,7 +8,7 @@ import vm from "node:vm";
+ import { transformSync } from "esbuild";
+ 
+ class PlanError extends Error { code: string; constructor(code: string) { super(code); this.code = code; } }
+-function harness({ bff = true, authenticated = true } = {}) {
++function harness({ bff = true, authenticated = true, username = testModelOwner } = {}) {
+   const calls: unknown[][] = [];
+   const plan = {
+     status: (owner: string) => { calls.push(["status", owner]); return { profiles: [], pending: [] }; },
+@@ -19,12 +20,13 @@ function harness({ bff = true, authenticated = true } = {}) {
+   const code = transformSync(fs.readFileSync(filename, "utf8"), { loader: "ts", format: "cjs" }).code;
+   const module = { exports: {} as Record<string, (request: Request) => Promise<Response>> };
+   const mocks: Record<string, unknown> = {
++    "@/lib/llm-access": testModelAccess,
+     "next/server": { NextResponse: Response },
+-    "@/lib/api-helpers": { requireAuth: async () => { calls.push(["legacy-auth"]); if (bff) throw new Error("No legacy fallback in BFF mode"); return authenticated ? { user: { id: "test_legacy_user" } } : { errorResponse: Response.json({}, { status: 401 }) }; } },
++    "@/lib/api-helpers": { requireAuth: async () => { calls.push(["legacy-auth"]); if (bff) throw new Error("No legacy fallback in BFF mode"); return authenticated ? { user: { id: "test_legacy_user", username } } : { errorResponse: Response.json({}, { status: 401 }) }; } },
+     "@/lib/chatgpt-plan": { getChatGPTPlan: () => plan, ChatGPTPlanError: PlanError, planErrorMessage: () => "test-plan-error" },
+     "@/lib/rate-limit": { checkRateLimit: () => ({ success: true }) },
+     "@/lib/config": { GROWDESK_CONFIG: { enabled: bff } },
+-    "@/lib/growdesk/session": { resolveBffSession: async () => authenticated ? { user: { id: "test_bff_user" } } : null },
++    "@/lib/growdesk/session": { resolveBffSession: async () => authenticated ? { user: { id: "test_bff_user", username } } : null },
+   };
+   vm.runInNewContext(code, { module, exports: module.exports, require: (id: string) => { if (!(id in mocks)) throw new Error("Unmocked boundary: " + id); return mocks[id]; }, Request, Response, URL, console });
+   const request = (method = "GET", body?: unknown, headers: Record<string, string> = {}, query = "") => new Request("https://test.invalid/api/ai/chatgpt" + query, { method, headers: { Host: "test.invalid", Origin: "https://test.invalid", "Content-Type": "application/json", ...headers }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+@@ -77,3 +79,17 @@ test("subscription endpoint crosses the migration fence only for its protected G
+     assert.equal(isBridgedMethod("/api/ai/chatgpt/extra", "POST", backend), false);
+   }
+ });
++
++test("ChatGPT status, models and account changes require the exact verified username", async () => {
++  for (const bff of [true, false]) {
++    const h = harness({ bff, username: "test_other" });
++    for (const query of ["", "?profile_id=test_profile&username=" + testModelOwner]) {
++      assert.equal((await h.route.GET(h.request("GET", undefined, {}, query))).status, 403);
++    }
++    for (const action of ["connect", "disconnect"]) {
++      const response = await h.route.POST(h.request("POST", { action, username: testModelOwner }, { "x-username": testModelOwner }));
++      assert.equal(response.status, 403);
++    }
++    assert.ok(h.calls.every(call => call[0] === "legacy-auth"));
++  }
++});
+diff --git a/tests/unit/growdesk-ai-repair.test.ts b/tests/unit/growdesk-ai-repair.test.ts
+index 06909d0..4109e89 100644
+--- a/tests/unit/growdesk-ai-repair.test.ts
++++ b/tests/unit/growdesk-ai-repair.test.ts
+@@ -1,3 +1,4 @@
++import * as modelAccess from "../../lib/llm-access";
+ import test from "node:test";
+ import { verifyBffCsrf } from "../../lib/growdesk/csrf";
+ import { chatImageList } from "../../lib/agent/images";
+@@ -101,6 +102,7 @@ function chat(enabled = true, validSession = true, deniedBaby = false) {
+     }
+   }
+   const route = load("app/api/ai/chat/route.ts", {
++    "@/lib/llm-access": modelAccess,
+     "@/lib/growdesk/csrf": { verifyBffCsrf },
+     "@/lib/agent/images": { chatImageList },
+     "@/lib/growdesk/record-route-helpers": { readJsonObject },
+@@ -334,3 +336,17 @@ test("A2 failures never fall back to local state and missing tokens fail closed"
+     assert.equal(s.diskCalls(), 0);
+   }
+ });
++
++test("chat rejects model overrides before creating a session or dispatching an agent", async () => {
++  for (const key of ["model", "modelId", "profile_id", "backend", "provider", "reasoningEffort", "llm"]) {
++    const { route, calls } = chat();
++    const input = post();
++    const response = await route.POST(new Request(input.url, {
++      method: "POST", headers: input.headers,
++      body: JSON.stringify({ ...await input.json(), username: "test_model_owner", [key]: "test_override" }),
++    }));
++    assert.equal(response.status, 403);
++    assert.equal((await response.json()).code, "MODEL_OVERRIDE_FORBIDDEN");
++    assert.deepEqual(calls, ["bff"]);
++  }
++});
+diff --git a/tests/unit/llm-preferences-route.test.ts b/tests/unit/llm-preferences-route.test.ts
+index 5cd04f4..ff9f15c 100644
+--- a/tests/unit/llm-preferences-route.test.ts
++++ b/tests/unit/llm-preferences-route.test.ts
+@@ -1,3 +1,5 @@
++import { testModelAccess, testModelOwner } from "../helpers/model-access";
++import * as modelAccess from "../../lib/llm-access";
+ import test from "node:test";
+ import assert from "node:assert/strict";
+ import fs from "node:fs";
+@@ -33,7 +35,7 @@ function loadRoute(mocks: Record<string, unknown>) {
+   };
+ }
+ 
+-function preferencesRoute(options: { authenticated?: boolean } = {}) {
++function preferencesRoute(options: { authenticated?: boolean; username?: string } = {}) {
+   const calls: unknown[][] = [];
+   const selection = {
+     feature: "chat",
+@@ -42,6 +44,7 @@ function preferencesRoute(options: { authenticated?: boolean } = {}) {
+     modelId: "test-model",
+   };
+   const route = loadRoute({
++    "@/lib/llm-access": testModelAccess,
+     "next/server": { NextResponse: { json: (body: unknown, init?: ResponseInit) => Response.json(body, init) } },
+     "@/lib/api-helpers": {
+       requireAuth: async () => {
+@@ -81,7 +84,7 @@ function preferencesRoute(options: { authenticated?: boolean } = {}) {
+         calls.push(["bff"]);
+         return options.authenticated === false
+           ? null
+-          : { user: { id: "test_shared_user" }, accessToken: "test_access_token" };
++          : { user: { id: "test_shared_user", username: options.username ?? testModelOwner }, accessToken: "test_access_token" };
+       },
+     },
+   });
+@@ -129,3 +132,25 @@ test("missing shared session fails closed without legacy auth fallback", async (
+   assert.equal(response.status, 401);
+   assert.deepEqual(calls, [["bff"]]);
+ });
++
++test("model visibility requires the exact account name", () => {
++  assert.equal(modelAccess.canManageModelSettings("wangzhuo"), true);
++  for (const name of ["WangZhuo", "wangzhuo ", "test_wangzhuo", "", undefined, null]) {
++    assert.equal(modelAccess.canManageModelSettings(name), false);
++  }
++});
++
++test("non-admin preferences requests cannot load profiles or save, even with forged identity fields", async () => {
++  const { route, calls } = preferencesRoute({ username: "test_other" });
++  const url = "https://test.invalid/api/ai/preferences?username=" + testModelOwner;
++  const headers = { "x-username": testModelOwner, "content-type": "application/json" };
++  const read = await route.GET(new Request(url, { headers }));
++  assert.equal(read.status, 403);
++  assert.equal(read.headers.get("cache-control"), "no-store");
++  const write = await route.PUT(new Request(url, {
++    method: "PUT", headers,
++    body: JSON.stringify({ username: testModelOwner, feature: "chat", modelId: "test_model" }),
++  }));
++  assert.equal(write.status, 403);
++  assert.deepEqual(calls, [["bff"], ["csrf"], ["bff"]]);
++});
+diff --git a/tests/unit/llm-route.test.ts b/tests/unit/llm-route.test.ts
+index f17f86a..ef2ea08 100644
+--- a/tests/unit/llm-route.test.ts
++++ b/tests/unit/llm-route.test.ts
+@@ -1,3 +1,4 @@
++import * as modelAccess from "../../lib/llm-access";
+ import assert from "node:assert/strict";
+ import test from "node:test";
+ import { readFileSync } from "node:fs";
+@@ -8,6 +9,7 @@ function fixture() {
+   const state = { authenticated: true, allowed: true, scopes: 0, handlers: 0, failScope: false, metadata: null as unknown };
+   const module = { exports: {} as { llmRoute: (feature: string, handler: (request: Request) => Promise<Response>) => (request: Request) => Promise<Response> } };
+   const mocks: Record<string, unknown> = {
++    "@/lib/llm-access": modelAccess,
+     "next/server": { NextResponse: Response },
+     "@/lib/config": { GROWDESK_CONFIG: { enabled: true } },
+     "@/lib/api-helpers": { requireAuth: () => assert.fail("Shared AI must not fall back to legacy authentication") },
+@@ -25,7 +27,7 @@ function fixture() {
+   vm.runInNewContext(code, { module, exports: module.exports, require: (id: string) => {
+     if (!(id in mocks)) throw new Error("Unexpected dependency: " + id);
+     return mocks[id];
+-  }, Headers, Response, Request, console });
++  }, URL, Headers, Response, Request, console });
+   const route = module.exports.llmRoute("tips", async () => { state.handlers++; return Response.json(["test_tip"]); });
+   return { state, route, wrap: module.exports.llmRoute };
+ }
+@@ -72,3 +74,15 @@ test("a removed AI profile does not block deterministic daily statistics", async
+   const post = await route(new Request("https://test.invalid/api/ai/daily-summary", { method: "POST", headers: { "x-test-csrf": "test_valid" } }));
+   assert.equal(post.status, 503);
+ });
++
++test("inference routes reject model overrides while allowing normal inputs and past message metadata", async () => {
++  const f = fixture();
++  assert.equal((await f.route(new Request("https://test.invalid/api/ai/tips?model_id=test_model"))).status, 403);
++  assert.equal(f.state.scopes, 0);
++  const form = new FormData();
++  form.set("image", "test_image");
++  assert.equal(modelAccess.denyModelOverrides(form), null);
++  form.set("profileId", "test_profile");
++  assert.equal(modelAccess.denyModelOverrides(form)?.status, 403);
++  assert.equal(modelAccess.denyModelOverrides({ messages: [{ llm: { model: "test_past_model" } }] }), null);
++});

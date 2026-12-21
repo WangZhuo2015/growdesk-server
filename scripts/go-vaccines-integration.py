@@ -187,7 +187,9 @@ class VaccineScenario(DOMAIN.Scenario):
             updated = TOOLS.expect(interop_base, 'PUT', base + '/selections', 200,
                 {'vaccineId': 'test_vaccine', 'doseNumber': 1, 'baseVersion': 3, 'selected': True}, owner)
             assert self.call('GET', base + '/selections', 200, token=owner)['data'][0] == updated['data']
-        assert self.owned.sql(f"SELECT COUNT(*) FROM family_changes WHERE family_id='{fid}';").strip() == '0'
+        expected = (['vaccine', 'vaccine_selection', 'vaccine', 'vaccine_selection', 'vaccine_selection'] + ['vaccine'] * 5
+                    if runtime == 'go' else (['vaccine_selection'] if interop_base else []))
+        assert self.owned.sql(f"SELECT entity_type FROM family_changes WHERE family_id='{fid}' ORDER BY cursor;").splitlines() == expected
         if runtime == 'go':
             self.owned.sql(f"UPDATE family_members SET status='revoked' WHERE family_id='{fid}' AND user_id='{uid}';")
             self.call('GET', base + '/records', 403, token=owner)

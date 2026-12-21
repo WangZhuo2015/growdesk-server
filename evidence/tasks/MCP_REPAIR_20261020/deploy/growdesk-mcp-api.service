@@ -1,0 +1,27 @@
+[Unit]
+Description=GrowDesk MCP Go API (isolated loopback listener)
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/home/ubuntu/growdesk/mcp-releases/20261020/api/growdesk-api
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/growdesk/mcp-releases/20261020/api
+# systemd reads these files; the launcher never opens or prints their values.
+EnvironmentFile=/home/ubuntu/Github/baby_panel_for_cecilia/.env
+EnvironmentFile=/home/ubuntu/growdesk/api.env
+ExecStart=/home/ubuntu/growdesk/mcp-releases/20261020/launchers/launch-api.py
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+UMask=0077
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

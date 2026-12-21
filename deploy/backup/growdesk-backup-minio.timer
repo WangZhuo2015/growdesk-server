@@ -1,0 +1,11 @@
+[Unit]
+Description=GrowDesk scheduled minio backup task
+
+[Timer]
+OnCalendar=*-*-* *:25:00 UTC
+Unit=growdesk-backup@minio.service
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

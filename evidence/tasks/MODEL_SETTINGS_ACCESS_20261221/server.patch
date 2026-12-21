@@ -1,0 +1,339 @@
+--- a/internal/backend/llm_preferences.go
++++ b/internal/backend/llm_preferences.go
+@@ -3,6 +3,10 @@
+ import (
+ 	"context"
+ )
++
++// Only the verified account name from the active database session grants access.
++// Family and baby roles do not grant permission to change models.
++const modelSettingsOwner = "wangzhuo"
+ 
+ func rejectUnknownLlmPreferenceFields(body Object) error {
+ 	allowed := map[string]struct{}{
+@@ -38,6 +42,9 @@
+ }
+ 
+ func (s *Server) upsertLlmPreference(ctx context.Context, r *Request) (Result, error) {
++	if r.Principal.Username != modelSettingsOwner {
++		return Result{}, apiError(403, "FORBIDDEN", "Model settings are restricted to the designated account")
++	}
+ 	effort, supplied := r.Body["reasoningEffort"]
+ 	row, err := one(ctx, s.DB, `INSERT INTO llm_preferences(user_id,feature,source,profile_id,model_id,reasoning_effort)
+ 		VALUES($1,$2,$3,$4,$5,$6)
+--- a/scripts/go-domain-integration.py
++++ b/scripts/go-domain-integration.py
+@@ -151,30 +151,12 @@
+         empty = self.call('GET', path, 200, token=owner_token, observe='owner LLM preferences begin empty')
+         assert empty['data'] == {'preferences': []}
+         chat = {'feature': 'chat', 'source': 'api', 'profileId': 'test_profile_owner', 'modelId': 'test_model_owner'}
+-        self.call('PUT', path, 200, chat, owner_token, observe='owner saves chat preference')
+-        updated = {'feature': 'chat', 'source': 'chatgpt', 'profileId': 'test_profile_updated', 'modelId': 'test_model_updated'}
+-        self.call('PUT', path, 200, updated, owner_token, observe='owner updates only chat preference')
+-
+-        concurrent = [
+-            {'feature': 'tips', 'source': 'api', 'profileId': 'test_profile_tips', 'modelId': 'test_model_tips'},
+-            {'feature': 'voice', 'source': 'chatgpt', 'profileId': 'test_profile_voice', 'modelId': 'test_model_voice'},
+-        ]
+-        def put_one(value):
+-            result = expect(self.base, 'PUT', path, 200, value, owner_token)
+-            assert result['data'] == value
+-            return result
+-        with ThreadPoolExecutor(max_workers=2) as pool:
+-            list(pool.map(put_one, concurrent))
+-        expected_owner = sorted([updated, *concurrent], key=lambda item: item['feature'])
+-        actual_owner = self.call('GET', path, 200, token=owner_token, observe='concurrent feature selections remain independent')['data']['preferences']
+-        assert actual_owner == expected_owner
+-
+-        outsider_empty = self.call('GET', path, 200, token=outsider_token, observe='another user cannot read owner preferences')
+-        assert outsider_empty['data'] == {'preferences': []}
+-        outsider_chat = {'feature': 'chat', 'source': 'api', 'profileId': 'test_profile_outsider', 'modelId': 'test_model_outsider'}
+-        self.call('PUT', path, 200, outsider_chat, outsider_token, observe='another user saves an independent selection')
+-        assert self.call('GET', path, 200, token=owner_token)['data']['preferences'] == expected_owner
+-        assert self.call('GET', path, 200, token=outsider_token)['data']['preferences'] == [outsider_chat]
++        # The general domain runner uses the unmodified application. Even a
++        # family owner cannot write model settings. The separate preferences
++        # integration exercises authorized concurrent writes and restart.
++        for token in (owner_token, outsider_token):
++            self.call('PUT', path, 403, chat, token, observe='model selection denied')
++            assert self.call('GET', path, 200, token=token)['data'] == {'preferences': []}
+ 
+         # Unknown ownership and credential fields are rejected by the frozen body schema.
+         expect(self.base, 'PUT', path, 400, {**chat, 'userId': outsider['user']['id']}, owner_token)
+@@ -183,13 +165,8 @@
+             'headers': {'authorization': 'test_secret'}}, owner_token)
+ 
+         if interop_base:
+-            # This runner starts Go and TypeScript against one owned PG. Cross
+-            # reads/writes prove the two route implementations share the table.
+-            assert expect(interop_base, 'GET', path, 200, token=owner_token)['data']['preferences'] == expected_owner
+-            daily = {'feature': 'daily_summary', 'source': 'api', 'profileId': 'test_profile_daily', 'modelId': 'test_model_daily'}
+-            assert expect(interop_base, 'PUT', path, 200, daily, owner_token)['data'] == daily
+-            expected_owner = sorted([*expected_owner, daily], key=lambda item: item['feature'])
+-            assert expect(self.base, 'GET', path, 200, token=owner_token)['data']['preferences'] == expected_owner
++            expect(interop_base, 'PUT', path, 403, chat, owner_token)
++            assert expect(interop_base, 'GET', path, 200, token=owner_token)['data'] == {'preferences': []}
+ 
+     def web_ai_claim_receipts(self, owner_token, interop_base=None):
+         session = expect(self.base, 'POST', '/api/v1/web/ai/sessions', 201, {
+--- a/scripts/go-llm-preferences-integration.py
++++ b/scripts/go-llm-preferences-integration.py
+@@ -228,12 +228,12 @@
+     if initial_b:
+         raise AssertionError("new second user saw another tenant's preferences")
+     b_chat = {"feature": "chat", "source": "api", "profileId": "test_profile_b", "modelId": "test_model_b"}
+-    expect(base, "PUT", path, 200, b_chat, token_b)
++    expect(base, "PUT", path, 403, b_chat, token_b)
+     a_before_restart = expect(base, "GET", path, 200, token=token_a)["data"]["preferences"]
+     b_before_restart = expect(base, "GET", path, 200, token=token_b)["data"]["preferences"]
+     if sorted(a_before_restart, key=lambda item: item["feature"]) != sorted(expected, key=lambda item: item["feature"]):
+         raise AssertionError("user A's per-feature selections were lost or overwritten")
+-    if b_before_restart != [b_chat]:
++    if b_before_restart:
+         raise AssertionError("user B's selection was not isolated")
+ 
+     forged_owner = {**expected[0], "userId": user_b["user"]["id"]}
+@@ -251,16 +251,16 @@
+     print("PASS real Go HTTP: authenticated user isolation and MCP audience rejection", flush=True)
+     print("PASS five independent selections saved concurrently: chat, daily_summary, tips, voice, medical_ocr", flush=True)
+     print("PASS forged owner and provider credential/endpoint fields rejected", flush=True)
+-    return token_a, token_b, expected, b_chat
+-
+-
+-def restart_readback(base: str, token_a: str, token_b: str, expected, b_chat) -> None:
++    return token_a, token_b, expected
++
++
++def restart_readback(base: str, token_a: str, token_b: str, expected) -> None:
+     path = "/api/v1/web/ai/preferences"
+     a_values = expect(base, "GET", path, 200, token=token_a)["data"]["preferences"]
+     b_values = expect(base, "GET", path, 200, token=token_b)["data"]["preferences"]
+     if sorted(a_values, key=lambda item: item["feature"]) != sorted(expected, key=lambda item: item["feature"]):
+         raise AssertionError("user A's selections changed across the Go process restart")
+-    if b_values != [b_chat]:
++    if b_values:
+         raise AssertionError("user B's selection changed across the Go process restart")
+ 
+ 
+@@ -311,8 +311,20 @@
+         temp_dir = build_dir
+         binary = build_dir / "growdesk-api"
+         build_env = {key: os.environ[key] for key in ALLOWED_ENV if key in os.environ}
++        # All integration accounts must start with test_. Substitute only the
++        # designated name in this temporary test build, never in the checkout.
++        stamp = f"{int(time.time())}_{secrets.token_hex(4)}"
++        source = ROOT / "internal/backend/llm_preferences.go"
++        owner = 'const modelSettingsOwner = "wangzhuo"'
++        original = source.read_text()
++        if original.count(owner) != 1:
++            raise RuntimeError("unexpected model settings policy")
++        replacement = build_dir / source.name
++        replacement.write_text(original.replace(owner, f'const modelSettingsOwner = "test_llm_preferences_a_{stamp}"'))
++        overlay = build_dir / "overlay.json"
++        overlay.write_text(json.dumps({"Replace": {str(source): str(replacement)}}))
+         build = subprocess.run(
+-            ["go", "build", "-trimpath", "-o", str(binary), "./cmd/growdesk-api"],
++            ["go", "build", "-overlay", str(overlay), "-trimpath", "-o", str(binary), "./cmd/growdesk-api"],
+             cwd=ROOT,
+             env=build_env,
+             stdout=subprocess.PIPE,
+@@ -322,7 +334,7 @@
+         )
+         if build.returncode != 0:
+             raise RuntimeError(f"Go API build failed (exit={build.returncode})")
+-        print(f"PASS Go API build from selected source root: {ROOT}", flush=True)
++        print(f"PASS Go test build with test_ designated account from source root: {ROOT}", flush=True)
+ 
+         stage = "owned PostgreSQL/Redis"
+         OwnedEnvironment = load_owned_environment_class(ROOT)
+@@ -330,8 +342,7 @@
+         owned.start()
+         stage = "Go API process and HTTP assertions"
+         base, proc, _ = start_go_process(owned, binary)
+-        stamp = f"{int(time.time())}_{secrets.token_hex(4)}"
+-        token_a, token_b, expected, b_chat = preference_tests(base, owned, stamp)
++        token_a, token_b, expected = preference_tests(base, owned, stamp)
+ 
+         stage = "Go OS process restart"
+         stop_go_process(proc)
+@@ -339,7 +350,7 @@
+             raise AssertionError("old Go API process remained alive after SIGTERM")
+         print("PASS old Go API OS process stopped cleanly", flush=True)
+         restarted_base, _, _ = start_go_process(owned, binary)
+-        restart_readback(restarted_base, token_a, token_b, expected, b_chat)
++        restart_readback(restarted_base, token_a, token_b, expected)
+         print("PASS fresh Go API OS process read back persisted per-user selections", flush=True)
+         print("PASS no model provider calls; only test profile/model identifiers were persisted", flush=True)
+         exit_code = 0
+--- a/packages/contracts/src/llm-preferences.ts
++++ b/packages/contracts/src/llm-preferences.ts
+@@ -57,7 +57,7 @@
+     method: "PUT",
+     path: "/api/v1/web/ai/preferences",
+     operationId: "upsertWebAiPreference",
+-    summary: "Save the authenticated user's selection for one AI feature",
++    summary: "Save one AI feature selection (designated account only)",
+     tags: ["Web AI"],
+     implementationStatus: "READY",
+     body: LlmPreferenceSelectionSchema,
+@@ -65,6 +65,7 @@
+       200: UpsertLlmPreferenceResponseSchema,
+       400: ApiErrorEnvelopeSchema,
+       401: ApiErrorEnvelopeSchema,
++      403: ApiErrorEnvelopeSchema,
+     },
+   },
+ ];
+--- a/contracts/openapi.json
++++ b/contracts/openapi.json
+@@ -31493,7 +31493,7 @@
+       },
+       "put": {
+         "operationId": "upsertWebAiPreference",
+-        "summary": "Save the authenticated user's selection for one AI feature",
++        "summary": "Save one AI feature selection (designated account only)",
+         "tags": [
+           "Web AI"
+         ],
+@@ -31869,6 +31869,49 @@
+                 }
+               }
+             }
++          },
++          "403": {
++            "description": "Standard API Error Envelope",
++            "content": {
++              "application/json": {
++                "schema": {
++                  "description": "Standard API Error Envelope",
++                  "additionalProperties": false,
++                  "type": "object",
++                  "required": [
++                    "error"
++                  ],
++                  "properties": {
++                    "error": {
++                      "additionalProperties": false,
++                      "type": "object",
++                      "required": [
++                        "code",
++                        "message",
++                        "requestId"
++                      ],
++                      "properties": {
++                        "code": {
++                          "description": "Machine-readable error code",
++                          "type": "string"
++                        },
++                        "message": {
++                          "description": "Human-readable error description",
++                          "type": "string"
++                        },
++                        "details": {
++                          "description": "Structured error details"
++                        },
++                        "requestId": {
++                          "description": "Unique request tracing identifier",
++                          "type": "string"
++                        }
++                      }
++                    }
++                  }
++                }
++              }
++            }
+           }
+         }
+       }
+--- a/apps/api/src/routes/llm-preferences-routes.ts
++++ b/apps/api/src/routes/llm-preferences-routes.ts
+@@ -4,7 +4,7 @@
+   LLM_PREFERENCE_ROUTE_DEFINITIONS,
+   type LlmPreferenceSelection,
+ } from "@growdesk/contracts";
+-import { BadRequestError } from "@growdesk/database";
++import { BadRequestError, DatabaseError } from "@growdesk/database";
+ import { LlmPreferencesService } from "../services/llm-preferences-service.js";
+ 
+ const preferenceFields = new Set(["feature", "source", "profileId", "modelId"]);
+@@ -41,5 +41,11 @@
+       }
+     },
+     schema: schema("upsertWebAiPreference"),
+-  }, async request => service.upsert(request.principal!.userId, request.body));
++  }, async request => {
++    const principal = request.principal!;
++    if (principal.username !== "wangzhuo") {
++      throw new DatabaseError("This account cannot change AI preferences", "FORBIDDEN", 403);
++    }
++    return service.upsert(principal.userId, request.body);
++  });
+ };
+--- a/tests/integration/llm-preferences.test.ts
++++ b/tests/integration/llm-preferences.test.ts
+@@ -6,6 +6,7 @@
+ import path from "node:path";
+ import { decodeJwt, SignJWT } from "jose";
+ import { buildApiApp } from "../../apps/api/src/app.js";
++import { LlmPreferencesService } from "../../apps/api/src/services/llm-preferences-service.js";
+ import { createDatabaseContext } from "../../packages/database/src/client.js";
+ import { requireTestDatabaseUrl } from "../../packages/testkit/src/environment.js";
+ import type { LlmPreferenceSelection } from "../../packages/contracts/src/llm-preferences.js";
+@@ -40,7 +41,7 @@
+   return run;
+ }
+ 
+-test("SH-LLM-PREFERENCES: authenticated per-user selections persist in isolated PostgreSQL", async (t) => {
++test("SH-LLM-PREFERENCES: ordinary accounts can read but cannot change persisted selections", async (t) => {
+   const run = readRun();
+   const jwtSecret = "test_integration_jwt_secret_min_32_chars_2026";
+   const url = requireTestDatabaseUrl(
+@@ -98,21 +99,29 @@
+   assert.deepEqual(empty.json(), { data: { preferences: [] } });
+ 
+   const chat: LlmPreferenceSelection = { feature: "chat", source: "api", profileId: "test_profile_a", modelId: "test_model_a" };
+-  const savedChat = await put(userA.accessToken, chat);
+-  assert.equal(savedChat.statusCode, 200, savedChat.payload);
+-  assert.deepEqual(savedChat.json(), { data: chat });
++  const denied = await put(userA.accessToken, chat);
++  assert.equal(denied.statusCode, 403, denied.payload);
++  assert.equal(denied.json().error.code, "FORBIDDEN");
++  assert.deepEqual((await get(userA.accessToken)).json(), { data: { preferences: [] } });
++
++  // Seed existing preferences through the real storage service. Test accounts
++  // must never acquire the privileged username or bypass route authentication.
++  const service = new LlmPreferencesService(context.pool);
++  assert.deepEqual(await service.upsert(userA.user.id, chat), { data: chat });
+ 
+   const overwrite: LlmPreferenceSelection = { ...chat, source: "chatgpt", profileId: "test_profile_b", modelId: "test_model_b" };
+-  const updatedChat = await put(userA.accessToken, overwrite);
+-  assert.equal(updatedChat.statusCode, 200, updatedChat.payload);
+-  assert.deepEqual(updatedChat.json(), { data: overwrite });
++  const deniedOverwrite = await put(userA.accessToken, overwrite);
++  assert.equal(deniedOverwrite.statusCode, 403, deniedOverwrite.payload);
++  assert.equal(deniedOverwrite.json().error.code, "FORBIDDEN");
++  assert.deepEqual((await get(userA.accessToken)).json(), { data: { preferences: [chat] } });
++  assert.deepEqual(await service.upsert(userA.user.id, overwrite), { data: overwrite });
+ 
+   const concurrent: LlmPreferenceSelection[] = [
+     { feature: "tips", source: "api", profileId: "test_tips_profile", modelId: "test_tips_model" },
+     { feature: "voice", source: "chatgpt", profileId: "test_voice_profile", modelId: "test_voice_model" },
+   ];
+-  const concurrentResults = await Promise.all(concurrent.map(value => put(userA.accessToken, value)));
+-  for (const response of concurrentResults) assert.equal(response.statusCode, 200, response.payload);
++  const concurrentResults = await Promise.all(concurrent.map(value => service.upsert(userA.user.id, value)));
++  assert.deepEqual(concurrentResults, concurrent.map(data => ({ data })));
+ 
+   const userAList = await get(userA.accessToken);
+   assert.equal(userAList.statusCode, 200, userAList.payload);
+@@ -125,7 +134,9 @@
+   assert.deepEqual(outsiderEmpty.json(), { data: { preferences: [] } });
+   const userBChat: LlmPreferenceSelection = { feature: "chat", source: "api", profileId: "test_profile_b_user", modelId: "test_model_b_user" };
+   const userBWrite = await put(userB.accessToken, userBChat);
+-  assert.equal(userBWrite.statusCode, 200, userBWrite.payload);
++  assert.equal(userBWrite.statusCode, 403, userBWrite.payload);
++  assert.equal(userBWrite.json().error.code, "FORBIDDEN");
++  assert.deepEqual(await service.upsert(userB.user.id, userBChat), { data: userBChat });
+   assert.deepEqual(
+     (await get(userB.accessToken)).json<{ data: { preferences: LlmPreferenceSelection[] } }>().data.preferences,
+     [userBChat],

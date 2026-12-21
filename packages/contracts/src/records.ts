@@ -425,6 +425,7 @@ export type SupplementListResponse = Static<typeof SupplementListResponseSchema>
 // ==========================================
 
 export const TimelineEntityTypeSchema = Type.Union([
+  Type.Literal("medication"),
   Type.Literal("feeding"),
   Type.Literal("sleep"),
   Type.Literal("diaper"),

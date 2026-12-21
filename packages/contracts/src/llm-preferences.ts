@@ -27,6 +27,9 @@ export const LlmPreferenceSelectionSchema = Type.Object({
   source: LlmPreferenceSourceSchema,
   profileId: Type.String({ minLength: 1, maxLength: 100 }),
   modelId: Type.String({ minLength: 1, maxLength: 200 }),
+  reasoningEffort: Type.Optional(Type.Union([
+    Type.Literal("low"), Type.Literal("medium"), Type.Literal("high"), Type.Literal("xhigh"), Type.Literal("max"), Type.Null(),
+  ])),
 }, { $id: "LlmPreferenceSelection", additionalProperties: false });
 export type LlmPreferenceSelection = Static<typeof LlmPreferenceSelectionSchema>;
 
@@ -54,7 +57,7 @@ export const LLM_PREFERENCE_ROUTE_DEFINITIONS: RouteDefinition[] = [
     method: "PUT",
     path: "/api/v1/web/ai/preferences",
     operationId: "upsertWebAiPreference",
-    summary: "Save the authenticated user's selection for one AI feature",
+    summary: "Save one AI feature selection (designated account only)",
     tags: ["Web AI"],
     implementationStatus: "READY",
     body: LlmPreferenceSelectionSchema,
@@ -62,6 +65,7 @@ export const LLM_PREFERENCE_ROUTE_DEFINITIONS: RouteDefinition[] = [
       200: UpsertLlmPreferenceResponseSchema,
       400: ApiErrorEnvelopeSchema,
       401: ApiErrorEnvelopeSchema,
+      403: ApiErrorEnvelopeSchema,
     },
   },
 ];

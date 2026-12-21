@@ -100,7 +100,7 @@ func (s *Server) listCoreAIMessages(ctx context.Context,r *Request)(Result,error
 		var next any
 		if len(rows)>limit { rows=rows[:limit]; next=rows[len(rows)-1]["id"] }
 		items:=make([]Object,0,len(rows))
-		for _,row:=range rows { items=append(items,Object{"id":row["id"],"sessionId":row["session_id"],"role":row["role"],"content":row["content"],"attachmentIds":[]string{},"createdAt":isoValue(row["created_at"])}) }
+		for _,row:=range rows { items=append(items,Object{"id":row["id"],"sessionId":row["session_id"],"role":row["role"],"content":row["content"],"attachmentIds":[]string{},"createdAt":isoValue(row["created_at"]),"llm":llmModelInfoFromToolsJSON(row["tools_json"])}) }
 		return Result{Status:200,Body:page(items,next)},nil
 	})
 }

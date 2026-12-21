@@ -268,7 +268,9 @@ func webAIReplay(row Object, sessionID string, body Object) (Result, error) {
 		text(row["content"]) != text(body["content"]) || row["image"] != body["image"] || row["tools_json"] != body["toolsJson"] {
 		return Result{}, apiError(409, "MESSAGE_ID_REUSED", "Message ID already has different content")
 	}
-	return created(webAIMessageDTO(row))
+	message := webAIMessageDTO(row)
+	if claim, _ := body["claim"].(bool); claim { message["created"] = false }
+	return created(message)
 }
 
 func (s *Server) appendWebAIMessage(ctx context.Context, r *Request) (Result, error) {
@@ -294,7 +296,7 @@ func (s *Server) appendWebAIMessage(ctx context.Context, r *Request) (Result, er
 			err = tx.QueryRow(ctx, `SELECT a.id FROM attachments a
 				JOIN family_members fm ON fm.family_id=a.family_id AND fm.user_id=$2
 				LEFT JOIN baby_members bm ON bm.family_id=a.family_id AND bm.baby_id=a.baby_id AND bm.user_id=$2
-				WHERE a.id=$1 AND a.purpose='ai_input' AND a.status='ready' AND a.deleted_at IS NULL
+				WHERE a.id=$1 AND a.purpose='ai_input' AND a.uploader_id=$2 AND a.status='ready' AND a.deleted_at IS NULL
 				AND fm.status='active' AND fm.deleted_at IS NULL
 				AND (a.baby_id IS NULL OR (bm.status='active' AND bm.deleted_at IS NULL))
 				AND a.baby_id IS NOT DISTINCT FROM $3::text FOR SHARE OF a`, match[1], r.Principal.UserID, session["baby_id"]).Scan(&attachmentID)
@@ -325,6 +327,8 @@ func (s *Server) appendWebAIMessage(ctx context.Context, r *Request) (Result, er
 		if _, err = tx.Exec(ctx, `UPDATE ai_sessions SET updated_at=clock_timestamp() WHERE id=$1`, sessionID); err != nil {
 			return Result{}, err
 		}
-		return Result{Status: http.StatusCreated, Body: envelope(webAIMessageDTO(row))}, nil
+		message := webAIMessageDTO(row)
+		if claim, _ := r.Body["claim"].(bool); claim { message["created"] = true }
+		return Result{Status: http.StatusCreated, Body: envelope(message)}, nil
 	})
 }

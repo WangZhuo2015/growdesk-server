@@ -2,15 +2,11 @@ package backend
 
 import (
 	"context"
-	"math"
 
 	"github.com/jackc/pgx/v5"
 )
 
-// Clinical REST commands intentionally differ from care commands: the frozen
-// service advances its family cursor but does not emit family_changes. The
-// callback reports whether it mutated state, so idempotent replay advances
-// neither the cursor nor a related projection. Authorization is always live.
+// A replay returns the previous result without publishing another change.
 func (s *Server) clinicalTransaction(ctx context.Context, r *Request, apply func(pgx.Tx, Scope) (Result, bool, error)) (result Result, err error) {
 	defer func() { err = legacyQueryFailure(err) }()
 	scope, err := medicalScope(ctx, s.DB, r.Principal.UserID, r.Params["babyId"], true)
@@ -18,7 +14,7 @@ func (s *Server) clinicalTransaction(ctx context.Context, r *Request, apply func
 	tx, err := s.DB.Begin(ctx)
 	if err != nil { return Result{}, err }
 	defer rollback(tx)
-	cursor, err := lockFamily(ctx, tx, scope.FamilyID)
+	_, err = lockFamily(ctx, tx, scope.FamilyID)
 	if err != nil { return Result{}, err }
 	current, err := medicalScope(ctx, tx, r.Principal.UserID, scope.BabyID, true)
 	if err != nil { return Result{}, err }
@@ -26,8 +22,22 @@ func (s *Server) clinicalTransaction(ctx context.Context, r *Request, apply func
 	result, changed, err := apply(tx, current)
 	if err != nil { return Result{}, err }
 	if changed {
-		if cursor == math.MaxInt64 { return Result{}, apiError(409, "CONCURRENCY_CONFLICT", "Family cursor range exhausted") }
-		if _, err = tx.Exec(ctx, "UPDATE family_sync_states SET cursor=$2,updated_at=NOW() WHERE family_id=$1", current.FamilyID, cursor+1); err != nil { return Result{}, err }
+		data := obj(obj(result.Body)["data"])
+		kind := "vaccine"
+		if _, selection := data["selected"]; selection {
+			kind = "vaccine_selection"
+		} else if boolean(data["deleted"]) {
+			var version int64
+			if err = tx.QueryRow(ctx, `SELECT version FROM vaccine_records WHERE family_id=$1 AND baby_id=$2 AND id=$3`,
+				current.FamilyID, current.BabyID, data["id"]).Scan(&version); err != nil { return Result{}, err }
+			data = Object{"id":data["id"], "babyId":current.BabyID, "version":version, "deleted":true}
+		} else if !wantsVaccineLedger(r) {
+			// The legacy transport aliases appointments to actual dates.
+			row, readErr := readVaccineRecord(ctx, tx, current, text(data["id"]), false)
+			if readErr != nil { return Result{}, readErr }
+			data = vaccineRecordDTO(row, true)
+		}
+		if err = appendFamilyChange(ctx, tx, current.FamilyID, kind, data); err != nil { return Result{}, err }
 	}
 	if err = tx.Commit(ctx); err != nil { return Result{}, err }
 	return result, nil

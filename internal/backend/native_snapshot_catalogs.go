@@ -50,9 +50,18 @@ func appendNativeSnapshotAuxiliary(ctx context.Context, q Querier, input nativeT
 		for {
 			// Every identifier/expression is a source literal in this allowlist.
 			// $2 is always bound, even when a shared table has no baby column.
-			query := "SELECT to_jsonb(t) FROM "+pgx.Identifier{spec.table}.Sanitize()+" t WHERE "+spec.where+
+			where := spec.where
+			selectExpr, alias := "to_jsonb(t)", "t"
+			args := []any{input.FamilyID, babies, last}
+			if spec.kind == "attachment" {
+				where += " AND (purpose<>'ai_input' OR uploader_id=$4)"
+				args = append(args, input.UserID)
+			} else if spec.kind == "vaccine_selection" {
+				selectExpr, alias = vaccineSelectionCompletedProjection, "s"
+			}
+			query := "SELECT " + selectExpr + " FROM " + pgx.Identifier{spec.table}.Sanitize() + " " + alias + " WHERE " + where +
 				" AND $2::text[] IS NOT NULL AND id>$3 ORDER BY id LIMIT 20"
-			rows, err := many(ctx, q, query, input.FamilyID, babies, last)
+			rows, err := many(ctx, q, query, args...)
 			if err != nil {
 				return fmt.Errorf("snapshot %s: %w", spec.kind, err)
 			}

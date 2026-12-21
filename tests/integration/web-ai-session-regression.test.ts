@@ -126,6 +126,26 @@ test("durable Web AI: Fastify injection with owned PostgreSQL", async t => {
     const count = await database.pool.query<{ count: string }>("SELECT count(*) AS count FROM ai_messages WHERE id=$1 AND session_id=$2", [payload.id, sessionId]);
     assert.equal(count.rows[0]!.count, "1");
   });
+  await t.test("concurrent message claims create one durable receipt across app instances", async () => {
+    const payload = { id: randomUUID(), role: "user", content: "test_claimed_message", claim: true };
+    const url = `${endpoint}/${sessionId}/messages`;
+    const responses = await Promise.all(Array.from({ length: 4 }, () => app.inject({ method: "POST", url, headers: a.headers, payload })));
+    for (const response of responses) assert.equal(response.statusCode, 201, response.payload);
+    const receipts = responses.map(response => response.json<{ data: WebAiMessage }>().data);
+    assert.equal(receipts.filter(receipt => receipt.created === true).length, 1);
+    assert.equal(receipts.filter(receipt => receipt.created === false).length, 3);
+    assert.ok(receipts.every(receipt => receipt.id === payload.id && receipt.content === payload.content));
+
+    const secondApp = buildApiApp({ databaseContext: database, jwtSecret });
+    try {
+      const replay = await secondApp.inject({ method: "POST", url, headers: a.headers, payload });
+      assert.equal(replay.statusCode, 201, replay.payload);
+      assert.equal(replay.json<{ data: WebAiMessage }>().data.created, false);
+    } finally { await secondApp.close(); }
+
+    const count = await database.pool.query<{ count: string }>("SELECT count(*) AS count FROM ai_messages WHERE id=$1 AND session_id=$2", [payload.id, sessionId]);
+    assert.equal(count.rows[0]!.count, "1");
+  });
   await t.test("protected AI images require a ready attachment in the exact conversation scope", async () => {
     const ownAttachmentId = randomUUID();
     const foreignAttachmentId = randomUUID();

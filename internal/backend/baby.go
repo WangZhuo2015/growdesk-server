@@ -251,7 +251,8 @@ func (s *Server) addBabyMember(ctx context.Context, r *Request) (Result, error) 
 		if role == "" {
 			role = "member"
 		}
-		if _, err = activeFamilyMember(ctx, tx, scope.FamilyID, targetID); err != nil {
+		target, err := activeFamilyMember(ctx, tx, scope.FamilyID, targetID)
+		if err != nil {
 			if normalizedError(err).Status == 404 {
 				return nil, apiError(400, "TARGET_NOT_IN_FAMILY", "Caregiver must be an active member of this family before being assigned to baby")
 			}
@@ -261,9 +262,14 @@ func (s *Server) addBabyMember(ctx context.Context, r *Request) (Result, error) 
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
 		}
-		if existing != nil && text(existing["status"]) == "active" && existing["deleted_at"] == nil && text(existing["role"]) == "admin" && role != "admin" {
-			if err = protectBabyAdmin(ctx, tx, scope.FamilyID, scope.BabyID, targetID); err != nil {
+		if existing != nil && text(existing["status"]) == "active" && existing["deleted_at"] == nil {
+			if err = protectSystemMembership(r.Principal.UserID, targetID, text(target["username"])); err != nil {
 				return nil, err
+			}
+			if text(existing["role"]) == "admin" && role != "admin" {
+				if err = protectBabyAdmin(ctx, tx, scope.FamilyID, scope.BabyID, targetID); err != nil {
+					return nil, err
+				}
 			}
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO baby_members(id,family_id,baby_id,user_id,role,status,created_at,updated_at)
@@ -293,16 +299,21 @@ func (s *Server) removeBabyMember(ctx context.Context, r *Request) (Result, erro
 				return nil, err
 			}
 		}
-		member, err := one(ctx, tx, `SELECT to_jsonb(m) FROM baby_members m WHERE baby_id=$1 AND user_id=$2 AND status='active' AND deleted_at IS NULL`, scope.BabyID, targetID)
+		member, err := one(ctx, tx, `SELECT to_jsonb(m) || jsonb_build_object('username',u.username)
+			FROM baby_members m JOIN users u ON u.id=m.user_id
+			WHERE m.baby_id=$1 AND m.user_id=$2 AND m.status='active' AND m.deleted_at IS NULL`, scope.BabyID, targetID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, apiError(404, "MEMBER_NOT_FOUND", "Caregiver is not actively assigned to this baby")
 		}
 		if err != nil {
 			return nil, err
 		}
-		// The reference domain policy requires a current effective baby admin,
-		// including self-removal; a family viewer is not an effective admin.
-		if current.FamilyRole == "viewer" || current.BabyRole != "admin" {
+		if err = protectSystemMembership(r.Principal.UserID, targetID, text(member["username"])); err != nil {
+			return nil, err
+		}
+		// The protected account may relinquish its own grant even if read-only.
+		selfExit := targetID == r.Principal.UserID && isSystemAdmin(r.Principal.Username)
+		if !selfExit && (current.FamilyRole == "viewer" || current.BabyRole != "admin") {
 			return nil, apiError(409, "LAST_BABY_ADMIN_PROTECTION", "Baby membership revocation requires an effective administrator")
 		}
 		if text(member["role"]) == "admin" {

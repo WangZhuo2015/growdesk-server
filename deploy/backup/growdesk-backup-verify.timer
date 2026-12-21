@@ -1,0 +1,11 @@
+[Unit]
+Description=GrowDesk scheduled verify backup task
+
+[Timer]
+OnCalendar=*-*-* 20:00:00 UTC
+Unit=growdesk-backup@verify.service
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

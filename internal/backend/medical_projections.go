@@ -64,7 +64,7 @@ func writeMedicalProjection(ctx context.Context, tx pgx.Tx, scope Scope, row Obj
 }
 
 // A medical creation may carry growth observations. These are part of that
-// command's transaction, not a second request or a second sync cursor advance.
+// command's transaction and need a separate change for the growth projection.
 func insertMedicalGrowth(ctx context.Context, tx pgx.Tx, scope Scope, reportID string, reportDate any, growth Object, now time.Time) error {
 	day, err := time.Parse("2006-01-02", text(dateValue(reportDate)))
 	if err != nil { return err }
@@ -80,7 +80,11 @@ func insertMedicalGrowth(ctx context.Context, tx pgx.Tx, scope Scope, reportID s
 			details[field.wire] = value
 		}
 	}
-	if _, err = insertObject(ctx, tx, "growth_measurements", values); err != nil { return err }
+	row, err := insertObject(ctx, tx, "growth_measurements", values)
+	if err != nil { return err }
+	entity, err := growthEntity(row)
+	if err != nil { return err }
+	if err = appendFamilyChange(ctx, tx, scope.FamilyID, "growth", growthDTO(entity)); err != nil { return err }
 	raw, err := jsonText(details)
 	if err != nil { return err }
 	_, err = tx.Exec(ctx, `INSERT INTO timeline_entries(id,family_id,baby_id,entity_type,entity_id,occurred_at,summary,details,source,version,created_at,updated_at)

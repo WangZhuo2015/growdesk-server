@@ -36,6 +36,7 @@ func (s *Server) registerLegacyAttachments() {
 				AND m.status='mapped' AND m.metadata->>'storageState'='ready'
 				AND m.metadata->>'sourcePath'=$2
 				AND a.status='ready' AND a.deleted_at IS NULL
+				AND (a.purpose<>'ai_input' OR a.uploader_id=u.id)
 				AND (a.baby_id IS NULL OR EXISTS (
 					SELECT 1 FROM baby_members bm JOIN babies b ON b.id=bm.baby_id AND b.family_id=bm.family_id
 					WHERE bm.user_id=u.id AND bm.baby_id=a.baby_id AND bm.family_id=a.family_id

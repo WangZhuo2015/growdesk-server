@@ -668,17 +668,11 @@ func (s *Server) upsertVaccineSelection(ctx context.Context, r *Request) (Result
 		if err != nil {
 			return Result{}, false, err
 		}
-		_, err = one(ctx, tx, `SELECT to_jsonb(r) FROM vaccine_records r WHERE family_id=$1 AND baby_id=$2
-			AND vaccine_id=$3 AND dose_number=$4 AND record_status='completed' AND is_completed
-			AND administered_date IS NOT NULL AND deleted_at IS NULL ORDER BY administered_date DESC,id LIMIT 1`, scope.FamilyID, scope.BabyID, vaccine["id"], dose)
-		if errors.Is(err, pgx.ErrNoRows) {
-			existing["completed"] = false
-		} else if err != nil {
+		selection, err := one(ctx, tx, "SELECT "+vaccineSelectionCompletedProjection+" FROM vaccine_selections s WHERE s.id=$1 AND s.family_id=$2 AND s.baby_id=$3", id, scope.FamilyID, scope.BabyID)
+		if err != nil {
 			return Result{}, false, err
-		} else {
-			existing["completed"] = true
 		}
-		result, err := ok(vaccineSelectionDTO(existing))
+		result, err := ok(vaccineSelectionDTO(selection))
 		return result, true, err
 	})
 }

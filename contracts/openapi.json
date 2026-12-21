@@ -959,6 +959,12 @@
               {
                 "type": "string",
                 "enum": [
+                  "medication"
+                ]
+              },
+              {
+                "type": "string",
+                "enum": [
                   "feeding"
                 ]
               },
@@ -2314,6 +2320,60 @@
           }
         }
       },
+      "AiModelInfo": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "source",
+          "provider",
+          "model"
+        ],
+        "properties": {
+          "source": {
+            "minLength": 1,
+            "maxLength": 40,
+            "type": "string"
+          },
+          "provider": {
+            "minLength": 1,
+            "maxLength": 200,
+            "type": "string"
+          },
+          "model": {
+            "minLength": 1,
+            "maxLength": 200,
+            "type": "string"
+          },
+          "modelBasis": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "provider_response"
+                ]
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "requested"
+                ]
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "fixture"
+                ]
+              },
+              {
+                "type": "string",
+                "enum": [
+                  "unknown"
+                ]
+              }
+            ]
+          }
+        }
+      },
       "AiMessage": {
         "additionalProperties": false,
         "type": "object",
@@ -2426,60 +2486,6 @@
               }
             },
             "nullable": true
-          }
-        }
-      },
-      "AiModelInfo": {
-        "additionalProperties": false,
-        "type": "object",
-        "required": [
-          "source",
-          "provider",
-          "model"
-        ],
-        "properties": {
-          "source": {
-            "minLength": 1,
-            "maxLength": 40,
-            "type": "string"
-          },
-          "provider": {
-            "minLength": 1,
-            "maxLength": 200,
-            "type": "string"
-          },
-          "model": {
-            "minLength": 1,
-            "maxLength": 200,
-            "type": "string"
-          },
-          "modelBasis": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "provider_response"
-                ]
-              },
-              {
-                "type": "string",
-                "enum": [
-                  "requested"
-                ]
-              },
-              {
-                "type": "string",
-                "enum": [
-                  "fixture"
-                ]
-              },
-              {
-                "type": "string",
-                "enum": [
-                  "unknown"
-                ]
-              }
-            ]
           }
         }
       },
@@ -3663,6 +3669,88 @@
             "type": "array",
             "items": {
               "type": "string"
+            }
+          },
+          "code_challenge_methods_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "McpOAuthServerMetadata": {
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "issuer",
+          "authorization_endpoint",
+          "token_endpoint",
+          "revocation_endpoint",
+          "registration_endpoint",
+          "scopes_supported",
+          "response_types_supported",
+          "grant_types_supported",
+          "token_endpoint_auth_methods_supported",
+          "code_challenge_methods_supported"
+        ],
+        "properties": {
+          "issuer": {
+            "type": "string"
+          },
+          "authorization_endpoint": {
+            "type": "string"
+          },
+          "token_endpoint": {
+            "type": "string"
+          },
+          "revocation_endpoint": {
+            "type": "string"
+          },
+          "registration_endpoint": {
+            "type": "string"
+          },
+          "scopes_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "response_types_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "grant_types_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "token_endpoint_auth_methods_supported": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "enum": [
+                    "none"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "client_secret_post"
+                  ]
+                },
+                {
+                  "type": "string",
+                  "enum": [
+                    "client_secret_basic"
+                  ]
+                }
+              ]
             }
           },
           "code_challenge_methods_supported": {
@@ -12928,6 +13016,12 @@
                           },
                           "entityType": {
                             "anyOf": [
+                              {
+                                "type": "string",
+                                "enum": [
+                                  "medication"
+                                ]
+                              },
                               {
                                 "type": "string",
                                 "enum": [
@@ -27224,8 +27318,11 @@
                     "authorization_endpoint",
                     "token_endpoint",
                     "revocation_endpoint",
+                    "registration_endpoint",
                     "scopes_supported",
                     "response_types_supported",
+                    "grant_types_supported",
+                    "token_endpoint_auth_methods_supported",
                     "code_challenge_methods_supported"
                   ],
                   "properties": {
@@ -27241,6 +27338,9 @@
                     "revocation_endpoint": {
                       "type": "string"
                     },
+                    "registration_endpoint": {
+                      "type": "string"
+                    },
                     "scopes_supported": {
                       "type": "array",
                       "items": {
@@ -27251,6 +27351,37 @@
                       "type": "array",
                       "items": {
                         "type": "string"
+                      }
+                    },
+                    "grant_types_supported": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "token_endpoint_auth_methods_supported": {
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "none"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "client_secret_post"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "client_secret_basic"
+                            ]
+                          }
+                        ]
                       }
                     },
                     "code_challenge_methods_supported": {
@@ -27386,26 +27517,87 @@
                 "additionalProperties": false,
                 "type": "object",
                 "required": [
-                  "grant_type",
-                  "client_id"
+                  "grant_type"
                 ],
                 "properties": {
                   "grant_type": {
-                    "type": "string"
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "authorization_code"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "refresh_token"
+                        ]
+                      }
+                    ]
                   },
                   "client_id": {
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "type": "string"
+                  },
+                  "client_auth_method": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "none"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "client_secret_post"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "client_secret_basic"
+                        ]
+                      }
+                    ]
+                  },
+                  "client_secret": {
+                    "minLength": 1,
+                    "maxLength": 128,
                     "type": "string"
                   },
                   "code": {
+                    "minLength": 1,
+                    "maxLength": 128,
                     "type": "string"
                   },
                   "redirect_uri": {
+                    "minLength": 1,
+                    "maxLength": 2048,
                     "type": "string"
                   },
                   "code_verifier": {
+                    "minLength": 43,
+                    "maxLength": 128,
+                    "pattern": "^[A-Za-z0-9._~-]{43,128}$",
                     "type": "string"
                   },
                   "refresh_token": {
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "type": "string"
+                  },
+                  "resource": {
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "format": "uri",
+                    "type": "string"
+                  },
+                  "scope": {
+                    "minLength": 1,
+                    "maxLength": 128,
                     "type": "string"
                   }
                 }
@@ -27426,6 +27618,7 @@
                     "access_token",
                     "token_type",
                     "expires_in",
+                    "refresh_token",
                     "scope"
                   ],
                   "properties": {
@@ -27439,6 +27632,7 @@
                       ]
                     },
                     "expires_in": {
+                      "minimum": 1,
                       "type": "integer"
                     },
                     "refresh_token": {
@@ -27453,21 +27647,45 @@
             }
           },
           "400": {
-            "description": "Standard API Error Envelope",
+            "description": "Default Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "error_description": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
           },
           "401": {
-            "description": "Standard API Error Envelope",
+            "description": "Default Response",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    },
+                    "error_description": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
@@ -27490,17 +27708,60 @@
                 "additionalProperties": false,
                 "type": "object",
                 "required": [
-                  "token",
-                  "client_id"
+                  "token"
                 ],
                 "properties": {
                   "token": {
+                    "minLength": 1,
+                    "maxLength": 4096,
                     "type": "string"
                   },
                   "token_type_hint": {
-                    "type": "string"
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "access_token"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "refresh_token"
+                        ]
+                      }
+                    ]
                   },
                   "client_id": {
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "type": "string"
+                  },
+                  "client_auth_method": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "none"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "client_secret_post"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "client_secret_basic"
+                        ]
+                      }
+                    ]
+                  },
+                  "client_secret": {
+                    "minLength": 1,
+                    "maxLength": 128,
                     "type": "string"
                   }
                 }
@@ -27659,6 +27920,1130 @@
             }
           },
           "401": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/babies/{babyId}/medication-records": {
+      "get": {
+        "operationId": "listMedicationRecords",
+        "summary": "List administered medications",
+        "tags": [
+          "Records"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "type": "string"
+            },
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "description": "Keyset cursor to fetch next page"
+          },
+          {
+            "schema": {
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50,
+              "type": "integer"
+            },
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "description": "Page size"
+          },
+          {
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "in": "query",
+            "name": "from",
+            "required": false,
+            "description": "RFC3339 UTC timestamp"
+          },
+          {
+            "schema": {
+              "format": "date-time",
+              "type": "string"
+            },
+            "in": "query",
+            "name": "to",
+            "required": false,
+            "description": "RFC3339 UTC timestamp"
+          },
+          {
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "babyId",
+            "required": true,
+            "description": "UUID v4 string"
+          }
+        ],
+        "x-implementation-status": "READY",
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "data",
+                    "page"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "additionalProperties": false,
+                        "type": "object",
+                        "required": [
+                          "id",
+                          "babyId",
+                          "familyId",
+                          "medicineName",
+                          "doseAmount",
+                          "doseUnit",
+                          "administeredAt",
+                          "notes",
+                          "recordedByUserId",
+                          "source",
+                          "sourceAgent",
+                          "version",
+                          "createdAt",
+                          "updatedAt"
+                        ],
+                        "properties": {
+                          "id": {
+                            "format": "uuid",
+                            "description": "UUID v4 string",
+                            "type": "string"
+                          },
+                          "babyId": {
+                            "format": "uuid",
+                            "description": "UUID v4 string",
+                            "type": "string"
+                          },
+                          "familyId": {
+                            "format": "uuid",
+                            "description": "UUID v4 string",
+                            "type": "string"
+                          },
+                          "medicineName": {
+                            "minLength": 1,
+                            "maxLength": 120,
+                            "type": "string"
+                          },
+                          "doseAmount": {
+                            "minimum": 0,
+                            "description": "Positive amount actually administered",
+                            "type": "number"
+                          },
+                          "doseUnit": {
+                            "minLength": 1,
+                            "maxLength": 20,
+                            "type": "string"
+                          },
+                          "administeredAt": {
+                            "format": "date-time",
+                            "description": "RFC3339 UTC timestamp",
+                            "type": "string"
+                          },
+                          "notes": {
+                            "maxLength": 1000,
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "recordedByUserId": {
+                            "format": "uuid",
+                            "description": "UUID v4 string",
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "source": {
+                            "type": "string"
+                          },
+                          "sourceAgent": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "version": {
+                            "pattern": "^\\d+$",
+                            "description": "64-bit integer represented as string",
+                            "type": "string"
+                          },
+                          "createdAt": {
+                            "format": "date-time",
+                            "description": "RFC3339 UTC timestamp",
+                            "type": "string"
+                          },
+                          "updatedAt": {
+                            "format": "date-time",
+                            "description": "RFC3339 UTC timestamp",
+                            "type": "string"
+                          },
+                          "safety": {
+                            "additionalProperties": false,
+                            "type": "object",
+                            "required": [
+                              "warnings",
+                              "limitations"
+                            ],
+                            "properties": {
+                              "warnings": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              },
+                              "limitations": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string"
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    },
+                    "page": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "nextCursor"
+                      ],
+                      "properties": {
+                        "nextCursor": {
+                          "description": "Keyset opaque pagination cursor",
+                          "type": "string",
+                          "nullable": true
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "createMedicationRecord",
+        "summary": "Record medication administration",
+        "tags": [
+          "Records"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "medicineName",
+                  "doseAmount",
+                  "doseUnit",
+                  "administeredAt"
+                ],
+                "properties": {
+                  "medicineName": {
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "type": "string"
+                  },
+                  "doseAmount": {
+                    "minimum": 0,
+                    "description": "Positive amount actually administered",
+                    "type": "number"
+                  },
+                  "doseUnit": {
+                    "minLength": 1,
+                    "maxLength": 20,
+                    "type": "string"
+                  },
+                  "administeredAt": {
+                    "format": "date-time",
+                    "description": "RFC3339 UTC timestamp",
+                    "type": "string"
+                  },
+                  "notes": {
+                    "maxLength": 1000,
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "acknowledgeActualAdministration": {
+                    "description": "Confirms this administration actually happened despite a safety warning",
+                    "type": "boolean"
+                  },
+                  "weightKg": {
+                    "minimum": 0,
+                    "description": "Caregiver-verified weight for this check only",
+                    "type": "number"
+                  },
+                  "source": {
+                    "type": "string"
+                  },
+                  "sourceAgent": {
+                    "type": "string",
+                    "nullable": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "babyId",
+            "required": true,
+            "description": "UUID v4 string"
+          }
+        ],
+        "x-implementation-status": "READY",
+        "responses": {
+          "201": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "babyId",
+                        "familyId",
+                        "medicineName",
+                        "doseAmount",
+                        "doseUnit",
+                        "administeredAt",
+                        "notes",
+                        "recordedByUserId",
+                        "source",
+                        "sourceAgent",
+                        "version",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "format": "uuid",
+                          "description": "UUID v4 string",
+                          "type": "string"
+                        },
+                        "babyId": {
+                          "format": "uuid",
+                          "description": "UUID v4 string",
+                          "type": "string"
+                        },
+                        "familyId": {
+                          "format": "uuid",
+                          "description": "UUID v4 string",
+                          "type": "string"
+                        },
+                        "medicineName": {
+                          "minLength": 1,
+                          "maxLength": 120,
+                          "type": "string"
+                        },
+                        "doseAmount": {
+                          "minimum": 0,
+                          "description": "Positive amount actually administered",
+                          "type": "number"
+                        },
+                        "doseUnit": {
+                          "minLength": 1,
+                          "maxLength": 20,
+                          "type": "string"
+                        },
+                        "administeredAt": {
+                          "format": "date-time",
+                          "description": "RFC3339 UTC timestamp",
+                          "type": "string"
+                        },
+                        "notes": {
+                          "maxLength": 1000,
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "recordedByUserId": {
+                          "format": "uuid",
+                          "description": "UUID v4 string",
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "source": {
+                          "type": "string"
+                        },
+                        "sourceAgent": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "version": {
+                          "pattern": "^\\d+$",
+                          "description": "64-bit integer represented as string",
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "format": "date-time",
+                          "description": "RFC3339 UTC timestamp",
+                          "type": "string"
+                        },
+                        "updatedAt": {
+                          "format": "date-time",
+                          "description": "RFC3339 UTC timestamp",
+                          "type": "string"
+                        },
+                        "safety": {
+                          "additionalProperties": false,
+                          "type": "object",
+                          "required": [
+                            "warnings",
+                            "limitations"
+                          ],
+                          "properties": {
+                            "warnings": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "limitations": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/babies/{babyId}/medication-records/{id}": {
+      "get": {
+        "operationId": "getMedicationRecord",
+        "summary": "Get an administration",
+        "tags": [
+          "Records"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "babyId",
+            "required": true,
+            "description": "UUID v4 string"
+          },
+          {
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "UUID v4 string"
+          }
+        ],
+        "x-implementation-status": "READY",
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "babyId",
+                        "familyId",
+                        "medicineName",
+                        "doseAmount",
+                        "doseUnit",
+                        "administeredAt",
+                        "notes",
+                        "recordedByUserId",
+                        "source",
+                        "sourceAgent",
+                        "version",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "format": "uuid",
+                          "description": "UUID v4 string",
+                          "type": "string"
+                        },
+                        "babyId": {
+                          "format": "uuid",
+                          "description": "UUID v4 string",
+                          "type": "string"
+                        },
+                        "familyId": {
+                          "format": "uuid",
+                          "description": "UUID v4 string",
+                          "type": "string"
+                        },
+                        "medicineName": {
+                          "minLength": 1,
+                          "maxLength": 120,
+                          "type": "string"
+                        },
+                        "doseAmount": {
+                          "minimum": 0,
+                          "description": "Positive amount actually administered",
+                          "type": "number"
+                        },
+                        "doseUnit": {
+                          "minLength": 1,
+                          "maxLength": 20,
+                          "type": "string"
+                        },
+                        "administeredAt": {
+                          "format": "date-time",
+                          "description": "RFC3339 UTC timestamp",
+                          "type": "string"
+                        },
+                        "notes": {
+                          "maxLength": 1000,
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "recordedByUserId": {
+                          "format": "uuid",
+                          "description": "UUID v4 string",
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "source": {
+                          "type": "string"
+                        },
+                        "sourceAgent": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "version": {
+                          "pattern": "^\\d+$",
+                          "description": "64-bit integer represented as string",
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "format": "date-time",
+                          "description": "RFC3339 UTC timestamp",
+                          "type": "string"
+                        },
+                        "updatedAt": {
+                          "format": "date-time",
+                          "description": "RFC3339 UTC timestamp",
+                          "type": "string"
+                        },
+                        "safety": {
+                          "additionalProperties": false,
+                          "type": "object",
+                          "required": [
+                            "warnings",
+                            "limitations"
+                          ],
+                          "properties": {
+                            "warnings": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "limitations": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateMedicationRecord",
+        "summary": "Correct an administration",
+        "tags": [
+          "Records"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "baseVersion"
+                ],
+                "properties": {
+                  "medicineName": {
+                    "minLength": 1,
+                    "maxLength": 120,
+                    "type": "string"
+                  },
+                  "doseAmount": {
+                    "minimum": 0,
+                    "description": "Positive amount actually administered",
+                    "type": "number"
+                  },
+                  "doseUnit": {
+                    "minLength": 1,
+                    "maxLength": 20,
+                    "type": "string"
+                  },
+                  "administeredAt": {
+                    "format": "date-time",
+                    "description": "RFC3339 UTC timestamp",
+                    "type": "string"
+                  },
+                  "notes": {
+                    "maxLength": 1000,
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "baseVersion": {
+                    "pattern": "^\\d+$",
+                    "description": "64-bit integer represented as string",
+                    "type": "string"
+                  },
+                  "acknowledgeActualAdministration": {
+                    "description": "Confirms this administration actually happened despite a safety warning",
+                    "type": "boolean"
+                  },
+                  "weightKg": {
+                    "minimum": 0,
+                    "description": "Caregiver-verified weight for this check only",
+                    "type": "number"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "babyId",
+            "required": true,
+            "description": "UUID v4 string"
+          },
+          {
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "UUID v4 string"
+          }
+        ],
+        "x-implementation-status": "READY",
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "babyId",
+                        "familyId",
+                        "medicineName",
+                        "doseAmount",
+                        "doseUnit",
+                        "administeredAt",
+                        "notes",
+                        "recordedByUserId",
+                        "source",
+                        "sourceAgent",
+                        "version",
+                        "createdAt",
+                        "updatedAt"
+                      ],
+                      "properties": {
+                        "id": {
+                          "format": "uuid",
+                          "description": "UUID v4 string",
+                          "type": "string"
+                        },
+                        "babyId": {
+                          "format": "uuid",
+                          "description": "UUID v4 string",
+                          "type": "string"
+                        },
+                        "familyId": {
+                          "format": "uuid",
+                          "description": "UUID v4 string",
+                          "type": "string"
+                        },
+                        "medicineName": {
+                          "minLength": 1,
+                          "maxLength": 120,
+                          "type": "string"
+                        },
+                        "doseAmount": {
+                          "minimum": 0,
+                          "description": "Positive amount actually administered",
+                          "type": "number"
+                        },
+                        "doseUnit": {
+                          "minLength": 1,
+                          "maxLength": 20,
+                          "type": "string"
+                        },
+                        "administeredAt": {
+                          "format": "date-time",
+                          "description": "RFC3339 UTC timestamp",
+                          "type": "string"
+                        },
+                        "notes": {
+                          "maxLength": 1000,
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "recordedByUserId": {
+                          "format": "uuid",
+                          "description": "UUID v4 string",
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "source": {
+                          "type": "string"
+                        },
+                        "sourceAgent": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "version": {
+                          "pattern": "^\\d+$",
+                          "description": "64-bit integer represented as string",
+                          "type": "string"
+                        },
+                        "createdAt": {
+                          "format": "date-time",
+                          "description": "RFC3339 UTC timestamp",
+                          "type": "string"
+                        },
+                        "updatedAt": {
+                          "format": "date-time",
+                          "description": "RFC3339 UTC timestamp",
+                          "type": "string"
+                        },
+                        "safety": {
+                          "additionalProperties": false,
+                          "type": "object",
+                          "required": [
+                            "warnings",
+                            "limitations"
+                          ],
+                          "properties": {
+                            "warnings": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            },
+                            "limitations": {
+                              "type": "array",
+                              "items": {
+                                "type": "string"
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteMedicationRecord",
+        "summary": "Delete an administration",
+        "tags": [
+          "Records"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "pattern": "^[1-9]\\d*$",
+              "type": "string"
+            },
+            "in": "query",
+            "name": "baseVersion",
+            "required": true,
+            "description": "Version observed by the client; never replaced with the latest server version"
+          },
+          {
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "babyId",
+            "required": true,
+            "description": "UUID v4 string"
+          },
+          {
+            "schema": {
+              "format": "uuid",
+              "type": "string"
+            },
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "description": "UUID v4 string"
+          }
+        ],
+        "x-implementation-status": "READY",
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "id",
+                        "deleted"
+                      ],
+                      "properties": {
+                        "id": {
+                          "format": "uuid",
+                          "description": "UUID v4 string",
+                          "type": "string"
+                        },
+                        "deleted": {
+                          "type": "boolean",
+                          "enum": [
+                            true
+                          ]
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
             "description": "Standard API Error Envelope",
             "content": {
               "application/json": {
@@ -27830,6 +29215,9 @@
                                 "format": "date-time",
                                 "description": "RFC3339 UTC timestamp",
                                 "type": "string"
+                              },
+                              "created": {
+                                "type": "boolean"
                               }
                             }
                           }
@@ -27898,6 +29286,9 @@
                               "format": "date-time",
                               "description": "RFC3339 UTC timestamp",
                               "type": "string"
+                            },
+                            "created": {
+                              "type": "boolean"
                             }
                           },
                           "nullable": true
@@ -28332,6 +29723,9 @@
                                       "format": "date-time",
                                       "description": "RFC3339 UTC timestamp",
                                       "type": "string"
+                                    },
+                                    "created": {
+                                      "type": "boolean"
                                     }
                                   }
                                 }
@@ -28400,6 +29794,9 @@
                                     "format": "date-time",
                                     "description": "RFC3339 UTC timestamp",
                                     "type": "string"
+                                  },
+                                  "created": {
+                                    "type": "boolean"
                                   }
                                 },
                                 "nullable": true
@@ -28797,6 +30194,9 @@
                                 "format": "date-time",
                                 "description": "RFC3339 UTC timestamp",
                                 "type": "string"
+                              },
+                              "created": {
+                                "type": "boolean"
                               }
                             }
                           }
@@ -28865,6 +30265,9 @@
                               "format": "date-time",
                               "description": "RFC3339 UTC timestamp",
                               "type": "string"
+                            },
+                            "created": {
+                              "type": "boolean"
                             }
                           },
                           "nullable": true
@@ -29278,6 +30681,9 @@
                                 "format": "date-time",
                                 "description": "RFC3339 UTC timestamp",
                                 "type": "string"
+                              },
+                              "created": {
+                                "type": "boolean"
                               }
                             }
                           }
@@ -29346,6 +30752,9 @@
                               "format": "date-time",
                               "description": "RFC3339 UTC timestamp",
                               "type": "string"
+                            },
+                            "created": {
+                              "type": "boolean"
                             }
                           },
                           "nullable": true
@@ -29944,6 +31353,9 @@
                     "maxLength": 200000,
                     "type": "string",
                     "nullable": true
+                  },
+                  "claim": {
+                    "type": "boolean"
                   }
                 }
               }
@@ -30034,6 +31446,9 @@
                           "format": "date-time",
                           "description": "RFC3339 UTC timestamp",
                           "type": "string"
+                        },
+                        "created": {
+                          "type": "boolean"
                         }
                       }
                     }
@@ -30405,6 +31820,41 @@
                                 "minLength": 1,
                                 "maxLength": 200,
                                 "type": "string"
+                              },
+                              "reasoningEffort": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "low"
+                                    ]
+                                  },
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "medium"
+                                    ]
+                                  },
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "high"
+                                    ]
+                                  },
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "xhigh"
+                                    ]
+                                  },
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "max"
+                                    ]
+                                  }
+                                ],
+                                "nullable": true
                               }
                             }
                           }
@@ -30463,7 +31913,7 @@
       },
       "put": {
         "operationId": "upsertWebAiPreference",
-        "summary": "Save the authenticated user's selection for one AI feature",
+        "summary": "Save one AI feature selection (designated account only)",
         "tags": [
           "Web AI"
         ],
@@ -30564,6 +32014,41 @@
                     "minLength": 1,
                     "maxLength": 200,
                     "type": "string"
+                  },
+                  "reasoningEffort": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "low"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "medium"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "high"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "xhigh"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "max"
+                        ]
+                      }
+                    ],
+                    "nullable": true
                   }
                 }
               }
@@ -30676,6 +32161,41 @@
                           "minLength": 1,
                           "maxLength": 200,
                           "type": "string"
+                        },
+                        "reasoningEffort": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "low"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "medium"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "high"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "xhigh"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "max"
+                              ]
+                            }
+                          ],
+                          "nullable": true
                         }
                       }
                     }
@@ -30763,6 +32283,1411 @@
                           "description": "Unique request tracing identifier",
                           "type": "string"
                         }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Standard API Error Envelope",
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "properties": {
+                        "code": {
+                          "description": "Machine-readable error code",
+                          "type": "string"
+                        },
+                        "message": {
+                          "description": "Human-readable error description",
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Structured error details"
+                        },
+                        "requestId": {
+                          "description": "Unique request tracing identifier",
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/oauth/register": {
+      "post": {
+        "operationId": "registerMcpOAuthClient",
+        "summary": "Register an OAuth client for MCP access",
+        "tags": [
+          "OAuth"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "client_name",
+                  "redirect_uris"
+                ],
+                "properties": {
+                  "client_name": {
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "type": "string"
+                  },
+                  "redirect_uris": {
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "uniqueItems": true,
+                    "type": "array",
+                    "items": {
+                      "minLength": 1,
+                      "maxLength": 2048,
+                      "type": "string"
+                    }
+                  },
+                  "token_endpoint_auth_method": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "none"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "client_secret_post"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "client_secret_basic"
+                        ]
+                      }
+                    ]
+                  },
+                  "scope": {
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "type": "string"
+                  },
+                  "grant_types": {
+                    "minItems": 2,
+                    "maxItems": 2,
+                    "uniqueItems": true,
+                    "type": "array",
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "enum": [
+                            "authorization_code"
+                          ]
+                        },
+                        {
+                          "type": "string",
+                          "enum": [
+                            "refresh_token"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  "response_types": {
+                    "minItems": 1,
+                    "maxItems": 1,
+                    "uniqueItems": true,
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-implementation-status": "READY",
+        "responses": {
+          "201": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "client_id",
+                        "client_name",
+                        "redirect_uris",
+                        "token_endpoint_auth_method",
+                        "scope",
+                        "grant_types",
+                        "response_types"
+                      ],
+                      "properties": {
+                        "client_id": {
+                          "minLength": 1,
+                          "maxLength": 128,
+                          "type": "string"
+                        },
+                        "client_name": {
+                          "minLength": 1,
+                          "maxLength": 200,
+                          "type": "string"
+                        },
+                        "redirect_uris": {
+                          "minItems": 1,
+                          "maxItems": 20,
+                          "type": "array",
+                          "items": {
+                            "minLength": 1,
+                            "maxLength": 2048,
+                            "type": "string"
+                          }
+                        },
+                        "token_endpoint_auth_method": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "none"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "client_secret_post"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "client_secret_basic"
+                              ]
+                            }
+                          ]
+                        },
+                        "scope": {
+                          "minLength": 1,
+                          "maxLength": 128,
+                          "type": "string"
+                        },
+                        "grant_types": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "response_types": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "client_secret": {
+                          "minLength": 1,
+                          "maxLength": 128,
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Standard API Error Envelope",
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "properties": {
+                        "code": {
+                          "description": "Machine-readable error code",
+                          "type": "string"
+                        },
+                        "message": {
+                          "description": "Human-readable error description",
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Structured error details"
+                        },
+                        "requestId": {
+                          "description": "Unique request tracing identifier",
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/oauth/clients/{clientId}": {
+      "get": {
+        "operationId": "getMcpOAuthClient",
+        "summary": "Read public OAuth client registration metadata",
+        "tags": [
+          "OAuth"
+        ],
+        "parameters": [
+          {
+            "schema": {
+              "minLength": 1,
+              "maxLength": 128,
+              "type": "string"
+            },
+            "in": "path",
+            "name": "clientId",
+            "required": true
+          }
+        ],
+        "x-implementation-status": "READY",
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "client_id",
+                        "client_name",
+                        "redirect_uris",
+                        "token_endpoint_auth_method",
+                        "scope",
+                        "grant_types",
+                        "response_types"
+                      ],
+                      "properties": {
+                        "client_id": {
+                          "minLength": 1,
+                          "maxLength": 128,
+                          "type": "string"
+                        },
+                        "client_name": {
+                          "minLength": 1,
+                          "maxLength": 200,
+                          "type": "string"
+                        },
+                        "redirect_uris": {
+                          "minItems": 1,
+                          "maxItems": 20,
+                          "type": "array",
+                          "items": {
+                            "minLength": 1,
+                            "maxLength": 2048,
+                            "type": "string"
+                          }
+                        },
+                        "token_endpoint_auth_method": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "none"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "client_secret_post"
+                              ]
+                            },
+                            {
+                              "type": "string",
+                              "enum": [
+                                "client_secret_basic"
+                              ]
+                            }
+                          ]
+                        },
+                        "scope": {
+                          "minLength": 1,
+                          "maxLength": 128,
+                          "type": "string"
+                        },
+                        "grant_types": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "response_types": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Standard API Error Envelope",
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "properties": {
+                        "code": {
+                          "description": "Machine-readable error code",
+                          "type": "string"
+                        },
+                        "message": {
+                          "description": "Human-readable error description",
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Structured error details"
+                        },
+                        "requestId": {
+                          "description": "Unique request tracing identifier",
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/oauth/authorize": {
+      "post": {
+        "operationId": "authorizeMcpOAuth",
+        "summary": "Authorize a public MCP OAuth client for a baby scope",
+        "tags": [
+          "OAuth"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "clientId",
+                  "redirectUri",
+                  "scope",
+                  "codeChallenge",
+                  "codeChallengeMethod",
+                  "resource",
+                  "babyId"
+                ],
+                "properties": {
+                  "clientId": {
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "type": "string"
+                  },
+                  "redirectUri": {
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "type": "string"
+                  },
+                  "scope": {
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "type": "string"
+                  },
+                  "codeChallenge": {
+                    "minLength": 43,
+                    "maxLength": 43,
+                    "pattern": "^[A-Za-z0-9_-]{43}$",
+                    "type": "string"
+                  },
+                  "codeChallengeMethod": {
+                    "type": "string",
+                    "enum": [
+                      "S256"
+                    ]
+                  },
+                  "resource": {
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "type": "string"
+                  },
+                  "babyId": {
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "type": "string"
+                  },
+                  "state": {
+                    "maxLength": 512,
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-implementation-status": "READY",
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "code"
+                      ],
+                      "properties": {
+                        "code": {
+                          "minLength": 1,
+                          "maxLength": 128,
+                          "type": "string"
+                        },
+                        "state": {
+                          "maxLength": 512,
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Standard API Error Envelope",
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "properties": {
+                        "code": {
+                          "description": "Machine-readable error code",
+                          "type": "string"
+                        },
+                        "message": {
+                          "description": "Human-readable error description",
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Structured error details"
+                        },
+                        "requestId": {
+                          "description": "Unique request tracing identifier",
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Standard API Error Envelope",
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "properties": {
+                        "code": {
+                          "description": "Machine-readable error code",
+                          "type": "string"
+                        },
+                        "message": {
+                          "description": "Human-readable error description",
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Structured error details"
+                        },
+                        "requestId": {
+                          "description": "Unique request tracing identifier",
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Standard API Error Envelope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "description": "Standard API Error Envelope",
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "properties": {
+                        "code": {
+                          "description": "Machine-readable error code",
+                          "type": "string"
+                        },
+                        "message": {
+                          "description": "Human-readable error description",
+                          "type": "string"
+                        },
+                        "details": {
+                          "description": "Structured error details"
+                        },
+                        "requestId": {
+                          "description": "Unique request tracing identifier",
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/bridge": {
+      "post": {
+        "operationId": "bridgeMcpDomainRequest",
+        "summary": "Dispatch one allowlisted domain request using an MCP grant",
+        "tags": [
+          "MCP"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "type": "object",
+                "required": [
+                  "method",
+                  "path"
+                ],
+                "properties": {
+                  "method": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "GET"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "HEAD"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "POST"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "PUT"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "PATCH"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "DELETE"
+                        ]
+                      },
+                      {
+                        "type": "string",
+                        "enum": [
+                          "BATCH"
+                        ]
+                      }
+                    ]
+                  },
+                  "path": {
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "type": "string"
+                  },
+                  "body": {
+                    "type": "object",
+                    "additionalProperties": {}
+                  },
+                  "headers": {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "properties": {
+                      "Idempotency-Key": {
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "type": "string"
+                      },
+                      "idempotency-key": {
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "type": "string"
+                      },
+                      "If-Match": {
+                        "maxLength": 256,
+                        "type": "string"
+                      },
+                      "if-match": {
+                        "maxLength": 256,
+                        "type": "string"
+                      },
+                      "X-Request-ID": {
+                        "maxLength": 128,
+                        "type": "string"
+                      },
+                      "x-request-id": {
+                        "maxLength": 128,
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "x-implementation-status": "READY",
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": {}
+                    },
+                    {
+                      "type": "array",
+                      "items": {}
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": {}
+                    },
+                    {
+                      "type": "array",
+                      "items": {}
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": {}
+                    },
+                    {
+                      "type": "array",
+                      "items": {}
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "details": {}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "details": {}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "details": {}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "details": {}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "details": {}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "details": {}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "details": {}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "details": {}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "details": {}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/mcp/principal": {
+      "get": {
+        "operationId": "getMcpPrincipal",
+        "summary": "Read the verified user, baby, membership, client, and scopes for an MCP grant",
+        "tags": [
+          "MCP"
+        ],
+        "x-implementation-status": "READY",
+        "responses": {
+          "200": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "additionalProperties": false,
+                      "type": "object",
+                      "required": [
+                        "userId",
+                        "username",
+                        "displayName",
+                        "babyId",
+                        "member",
+                        "client",
+                        "clientId",
+                        "clientName",
+                        "sourceAgent",
+                        "scopes",
+                        "relation",
+                        "role",
+                        "baby"
+                      ],
+                      "properties": {
+                        "userId": {
+                          "format": "uuid",
+                          "description": "UUID v4 string",
+                          "type": "string"
+                        },
+                        "username": {
+                          "type": "string"
+                        },
+                        "displayName": {
+                          "type": "string"
+                        },
+                        "babyId": {
+                          "format": "uuid",
+                          "description": "UUID v4 string",
+                          "type": "string"
+                        },
+                        "member": {
+                          "type": "object",
+                          "required": [
+                            "familyId",
+                            "familyRole",
+                            "babyRole",
+                            "relation"
+                          ],
+                          "properties": {
+                            "familyId": {
+                              "format": "uuid",
+                              "description": "UUID v4 string",
+                              "type": "string"
+                            },
+                            "familyRole": {
+                              "type": "string"
+                            },
+                            "babyRole": {
+                              "type": "string"
+                            },
+                            "relation": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "client": {
+                          "type": "object",
+                          "required": [
+                            "clientId",
+                            "clientName"
+                          ],
+                          "properties": {
+                            "clientId": {
+                              "type": "string"
+                            },
+                            "clientName": {
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "clientId": {
+                          "type": "string"
+                        },
+                        "clientName": {
+                          "type": "string"
+                        },
+                        "sourceAgent": {
+                          "type": "string"
+                        },
+                        "scopes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        "relation": {
+                          "type": "string"
+                        },
+                        "role": {
+                          "type": "string"
+                        },
+                        "baby": {
+                          "type": "object",
+                          "required": [
+                            "id",
+                            "familyId",
+                            "nickname",
+                            "name",
+                            "gender",
+                            "birthDate"
+                          ],
+                          "properties": {
+                            "id": {
+                              "format": "uuid",
+                              "description": "UUID v4 string",
+                              "type": "string"
+                            },
+                            "familyId": {
+                              "format": "uuid",
+                              "description": "UUID v4 string",
+                              "type": "string"
+                            },
+                            "nickname": {
+                              "type": "string"
+                            },
+                            "name": {
+                              "type": "string"
+                            },
+                            "gender": {
+                              "type": "string"
+                            },
+                            "birthDate": {
+                              "format": "date",
+                              "type": "string"
+                            }
+                          }
+                        },
+                        "userAgent": {
+                          "type": "string"
+                        },
+                        "ip": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "details": {}
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Default Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "object",
+                      "required": [
+                        "code",
+                        "message",
+                        "requestId"
+                      ],
+                      "properties": {
+                        "code": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        },
+                        "requestId": {
+                          "type": "string"
+                        },
+                        "details": {}
                       }
                     }
                   }
@@ -31035,908 +33960,6 @@
                       }
                     }
                   }
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/passport/pairings": {
-      "post": {
-        "operationId": "createPassportPairing",
-        "summary": "Request a new pairing code from Passport device",
-        "tags": [
-          "Passport"
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": false,
-                "type": "object",
-                "required": [
-                  "hardware",
-                  "firmwareVersion"
-                ],
-                "properties": {
-                  "hardware": {
-                    "minLength": 1,
-                    "maxLength": 100,
-                    "type": "string"
-                  },
-                  "firmwareVersion": {
-                    "minLength": 1,
-                    "maxLength": 100,
-                    "type": "string"
-                  },
-                  "capabilities": {
-                    "additionalProperties": true,
-                    "type": "object",
-                    "properties": {
-                      "display": {
-                        "maxLength": 50,
-                        "type": "string"
-                      },
-                      "microphone": {
-                        "type": "boolean"
-                      },
-                      "speaker": {
-                        "type": "boolean"
-                      },
-                      "buttons": {
-                        "minimum": 0,
-                        "maximum": 10,
-                        "type": "integer"
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "x-implementation-status": "READY_PASSPORT",
-        "responses": {
-          "201": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": false,
-                  "type": "object",
-                  "required": [
-                    "data"
-                  ],
-                  "properties": {
-                    "data": {
-                      "additionalProperties": false,
-                      "type": "object",
-                      "required": [
-                        "pairingId",
-                        "pairCode",
-                        "pollToken",
-                        "expiresAt"
-                      ],
-                      "properties": {
-                        "pairingId": {
-                          "format": "uuid",
-                          "description": "UUID v4 string",
-                          "type": "string"
-                        },
-                        "pairCode": {
-                          "minLength": 4,
-                          "maxLength": 20,
-                          "type": "string"
-                        },
-                        "pollToken": {
-                          "minLength": 16,
-                          "maxLength": 128,
-                          "type": "string"
-                        },
-                        "expiresAt": {
-                          "format": "date-time",
-                          "description": "RFC3339 UTC timestamp",
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Standard API Error Envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/passport/pairings/claim": {
-      "post": {
-        "operationId": "claimPassportPairing",
-        "summary": "Claim a pairing code by authenticated user for a family and baby",
-        "tags": [
-          "Passport"
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": false,
-                "type": "object",
-                "required": [
-                  "pairCode",
-                  "familyId",
-                  "babyId"
-                ],
-                "properties": {
-                  "pairCode": {
-                    "minLength": 4,
-                    "maxLength": 20,
-                    "type": "string"
-                  },
-                  "familyId": {
-                    "format": "uuid",
-                    "description": "UUID v4 string",
-                    "type": "string"
-                  },
-                  "babyId": {
-                    "format": "uuid",
-                    "description": "UUID v4 string",
-                    "type": "string"
-                  },
-                  "deviceLabel": {
-                    "minLength": 1,
-                    "maxLength": 100,
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "x-implementation-status": "READY_PASSPORT",
-        "responses": {
-          "200": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": false,
-                  "type": "object",
-                  "required": [
-                    "data"
-                  ],
-                  "properties": {
-                    "data": {
-                      "additionalProperties": false,
-                      "type": "object",
-                      "required": [
-                        "pairingId",
-                        "status"
-                      ],
-                      "properties": {
-                        "pairingId": {
-                          "format": "uuid",
-                          "description": "UUID v4 string",
-                          "type": "string"
-                        },
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "claimed"
-                          ]
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Standard API Error Envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Standard API Error Envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "Standard API Error Envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Standard API Error Envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "Standard API Error Envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/passport/pairings/{id}/poll": {
-      "post": {
-        "operationId": "pollPassportPairing",
-        "summary": "Poll pairing completion status by Passport device",
-        "tags": [
-          "Passport"
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": false,
-                "type": "object",
-                "required": [
-                  "pollToken"
-                ],
-                "properties": {
-                  "pollToken": {
-                    "minLength": 16,
-                    "maxLength": 128,
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "parameters": [
-          {
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            },
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "description": "UUID v4 string"
-          }
-        ],
-        "x-implementation-status": "READY_PASSPORT",
-        "responses": {
-          "200": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": false,
-                  "type": "object",
-                  "required": [
-                    "data"
-                  ],
-                  "properties": {
-                    "data": {
-                      "additionalProperties": false,
-                      "type": "object",
-                      "required": [
-                        "status"
-                      ],
-                      "properties": {
-                        "status": {
-                          "anyOf": [
-                            {
-                              "type": "string",
-                              "enum": [
-                                "pending"
-                              ]
-                            },
-                            {
-                              "type": "string",
-                              "enum": [
-                                "claimed"
-                              ]
-                            },
-                            {
-                              "type": "string",
-                              "enum": [
-                                "completed"
-                              ]
-                            },
-                            {
-                              "type": "string",
-                              "enum": [
-                                "expired"
-                              ]
-                            }
-                          ]
-                        },
-                        "deviceId": {
-                          "format": "uuid",
-                          "description": "UUID v4 string",
-                          "type": "string"
-                        },
-                        "deviceCredential": {
-                          "minLength": 16,
-                          "maxLength": 128,
-                          "type": "string"
-                        },
-                        "familyId": {
-                          "format": "uuid",
-                          "description": "UUID v4 string",
-                          "type": "string"
-                        },
-                        "babyId": {
-                          "format": "uuid",
-                          "description": "UUID v4 string",
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Standard API Error Envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Standard API Error Envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/passport/auth/token": {
-      "post": {
-        "operationId": "exchangePassportAuthToken",
-        "summary": "Exchange device credential for short-lived Passport JWT",
-        "tags": [
-          "Passport"
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": false,
-                "type": "object",
-                "properties": {
-                  "deviceId": {
-                    "format": "uuid",
-                    "description": "UUID v4 string",
-                    "type": "string"
-                  },
-                  "deviceCredential": {
-                    "minLength": 16,
-                    "maxLength": 128,
-                    "type": "string"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "x-implementation-status": "READY_PASSPORT",
-        "responses": {
-          "200": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": false,
-                  "type": "object",
-                  "required": [
-                    "data"
-                  ],
-                  "properties": {
-                    "data": {
-                      "additionalProperties": false,
-                      "type": "object",
-                      "required": [
-                        "accessToken",
-                        "expiresIn",
-                        "tokenType"
-                      ],
-                      "properties": {
-                        "accessToken": {
-                          "minLength": 1,
-                          "type": "string"
-                        },
-                        "expiresIn": {
-                          "minimum": 1,
-                          "type": "integer"
-                        },
-                        "tokenType": {
-                          "type": "string",
-                          "enum": [
-                            "Bearer"
-                          ]
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Standard API Error Envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Standard API Error Envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/passport/devices": {
-      "get": {
-        "operationId": "listPassportDevices",
-        "summary": "List passport devices owned by user",
-        "tags": [
-          "Passport"
-        ],
-        "parameters": [
-          {
-            "schema": {
-              "type": "string"
-            },
-            "in": "query",
-            "name": "cursor",
-            "required": false,
-            "description": "Keyset cursor to fetch next page"
-          },
-          {
-            "schema": {
-              "minimum": 1,
-              "maximum": 200,
-              "default": 50,
-              "type": "integer"
-            },
-            "in": "query",
-            "name": "limit",
-            "required": false,
-            "description": "Page size"
-          }
-        ],
-        "x-implementation-status": "READY_PASSPORT",
-        "responses": {
-          "200": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": false,
-                  "type": "object",
-                  "required": [
-                    "data",
-                    "page"
-                  ],
-                  "properties": {
-                    "data": {
-                      "type": "array",
-                      "items": {
-                        "additionalProperties": false,
-                        "type": "object",
-                        "required": [
-                          "id",
-                          "ownerUserId",
-                          "familyId",
-                          "babyId",
-                          "deviceLabel",
-                          "firmwareVersion",
-                          "hardwareVersion",
-                          "capabilities",
-                          "lastSeenAt",
-                          "revokedAt",
-                          "createdAt",
-                          "updatedAt"
-                        ],
-                        "properties": {
-                          "id": {
-                            "format": "uuid",
-                            "description": "UUID v4 string",
-                            "type": "string"
-                          },
-                          "ownerUserId": {
-                            "format": "uuid",
-                            "description": "UUID v4 string",
-                            "type": "string"
-                          },
-                          "familyId": {
-                            "format": "uuid",
-                            "description": "UUID v4 string",
-                            "type": "string"
-                          },
-                          "babyId": {
-                            "format": "uuid",
-                            "description": "UUID v4 string",
-                            "type": "string"
-                          },
-                          "deviceLabel": {
-                            "type": "string"
-                          },
-                          "firmwareVersion": {
-                            "type": "string",
-                            "nullable": true
-                          },
-                          "hardwareVersion": {
-                            "type": "string",
-                            "nullable": true
-                          },
-                          "capabilities": {
-                            "type": "object",
-                            "additionalProperties": {},
-                            "nullable": true
-                          },
-                          "lastSeenAt": {
-                            "format": "date-time",
-                            "description": "RFC3339 UTC timestamp",
-                            "type": "string",
-                            "nullable": true
-                          },
-                          "revokedAt": {
-                            "format": "date-time",
-                            "description": "RFC3339 UTC timestamp",
-                            "type": "string",
-                            "nullable": true
-                          },
-                          "createdAt": {
-                            "format": "date-time",
-                            "description": "RFC3339 UTC timestamp",
-                            "type": "string"
-                          },
-                          "updatedAt": {
-                            "format": "date-time",
-                            "description": "RFC3339 UTC timestamp",
-                            "type": "string"
-                          }
-                        }
-                      }
-                    },
-                    "page": {
-                      "additionalProperties": false,
-                      "type": "object",
-                      "required": [
-                        "nextCursor"
-                      ],
-                      "properties": {
-                        "nextCursor": {
-                          "description": "Keyset opaque pagination cursor",
-                          "type": "string",
-                          "nullable": true
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Standard API Error Envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/passport/devices/{id}": {
-      "get": {
-        "operationId": "getPassportDevice",
-        "summary": "Get passport device details",
-        "tags": [
-          "Passport"
-        ],
-        "parameters": [
-          {
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            },
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "description": "UUID v4 string"
-          }
-        ],
-        "x-implementation-status": "READY_PASSPORT",
-        "responses": {
-          "200": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": false,
-                  "type": "object",
-                  "required": [
-                    "data"
-                  ],
-                  "properties": {
-                    "data": {
-                      "additionalProperties": false,
-                      "type": "object",
-                      "required": [
-                        "id",
-                        "ownerUserId",
-                        "familyId",
-                        "babyId",
-                        "deviceLabel",
-                        "firmwareVersion",
-                        "hardwareVersion",
-                        "capabilities",
-                        "lastSeenAt",
-                        "revokedAt",
-                        "createdAt",
-                        "updatedAt"
-                      ],
-                      "properties": {
-                        "id": {
-                          "format": "uuid",
-                          "description": "UUID v4 string",
-                          "type": "string"
-                        },
-                        "ownerUserId": {
-                          "format": "uuid",
-                          "description": "UUID v4 string",
-                          "type": "string"
-                        },
-                        "familyId": {
-                          "format": "uuid",
-                          "description": "UUID v4 string",
-                          "type": "string"
-                        },
-                        "babyId": {
-                          "format": "uuid",
-                          "description": "UUID v4 string",
-                          "type": "string"
-                        },
-                        "deviceLabel": {
-                          "type": "string"
-                        },
-                        "firmwareVersion": {
-                          "type": "string",
-                          "nullable": true
-                        },
-                        "hardwareVersion": {
-                          "type": "string",
-                          "nullable": true
-                        },
-                        "capabilities": {
-                          "type": "object",
-                          "additionalProperties": {},
-                          "nullable": true
-                        },
-                        "lastSeenAt": {
-                          "format": "date-time",
-                          "description": "RFC3339 UTC timestamp",
-                          "type": "string",
-                          "nullable": true
-                        },
-                        "revokedAt": {
-                          "format": "date-time",
-                          "description": "RFC3339 UTC timestamp",
-                          "type": "string",
-                          "nullable": true
-                        },
-                        "createdAt": {
-                          "format": "date-time",
-                          "description": "RFC3339 UTC timestamp",
-                          "type": "string"
-                        },
-                        "updatedAt": {
-                          "format": "date-time",
-                          "description": "RFC3339 UTC timestamp",
-                          "type": "string"
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Standard API Error Envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Standard API Error Envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      },
-      "delete": {
-        "operationId": "revokePassportDevice",
-        "summary": "Revoke passport device",
-        "tags": [
-          "Passport"
-        ],
-        "parameters": [
-          {
-            "schema": {
-              "format": "uuid",
-              "type": "string"
-            },
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "description": "UUID v4 string"
-          }
-        ],
-        "x-implementation-status": "READY_PASSPORT",
-        "responses": {
-          "200": {
-            "description": "Default Response",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": false,
-                  "type": "object",
-                  "required": [
-                    "data"
-                  ],
-                  "properties": {
-                    "data": {
-                      "additionalProperties": false,
-                      "type": "object",
-                      "required": [
-                        "success"
-                      ],
-                      "properties": {
-                        "success": {
-                          "type": "boolean",
-                          "enum": [
-                            true
-                          ]
-                        }
-                      }
-                    }
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Standard API Error Envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "Standard API Error Envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/v1/passport/ws": {
-      "get": {
-        "operationId": "connectPassportWebSocket",
-        "summary": "WebSocket voice gateway for Passport device (Upgrade: websocket)",
-        "tags": [
-          "Passport"
-        ],
-        "x-implementation-status": "READY_PASSPORT",
-        "responses": {
-          "101": {
-            "description": "WebSocket switching protocols",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "additionalProperties": true,
-                  "description": "WebSocket switching protocols",
-                  "type": "object",
-                  "properties": {}
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "Standard API Error Envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "Standard API Error Envelope",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApiErrorEnvelope"
                 }
               }
             }

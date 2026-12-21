@@ -212,10 +212,22 @@ func nativeAPNSToken(team, keyID, private string, now time.Time) (string, error)
 	return signed, nil
 }
 
+// Only a task reference may leave the authenticated inbox. This also covers
+// queued deliveries created when notification bodies included AI/OCR text.
+func nativeTaskPushPayload(platform, id string) Object {
+	const title, body = "任务已更新", "有新的助手结果，请打开应用查看"
+	data := Object{"runId": id}
+	if platform == "ios" {
+		return Object{"aps": Object{"alert": Object{"title": title, "body": body}, "sound": "default"}, "notificationId": id, "data": data}
+	}
+	return Object{"title": title, "body": body, "tag": id, "data": data}
+}
+
 // Delivery is at-least-once. Stable notification identity supports downstream
 // deduplication; a response never authorizes sending to a new device owner.
 func (s *Server) executeNativePush(ctx context.Context, lease nativeTaskLease) error {
-	var device, notification Object
+	var device Object
+	var notificationID string
 	_, err := s.readSnapshot(ctx, func(q Querier) (Result, error) {
 		if err := nativeTaskOwner(ctx, q, lease.Input, false); err != nil {
 			return Result{}, err
@@ -225,7 +237,7 @@ func (s *Server) executeNativePush(ctx context.Context, lease nativeTaskLease) e
 		if err != nil {
 			return Result{}, err
 		}
-		notification, err = one(ctx, q, `SELECT to_jsonb(n) FROM notifications n WHERE id=$1 AND user_id=$2`, lease.Input.NotificationID, lease.Input.UserID)
+		err = q.QueryRow(ctx, `SELECT id FROM notifications WHERE id=$1 AND user_id=$2`, lease.Input.NotificationID, lease.Input.UserID).Scan(&notificationID)
 		return Result{}, err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -246,7 +258,7 @@ func (s *Server) executeNativePush(ctx context.Context, lease nativeTaskLease) e
 	if client == nil {
 		return errors.New("native push client is not initialized")
 	}
-	payload := Object{"title": notification["title"], "body": notification["body"], "data": notification["data"], "tag": lease.Input.NotificationID}
+	payload := nativeTaskPushPayload(platform, notificationID)
 	switch platform {
 	case "web":
 		sub, e := nativePushSubscription(text(device["token"]))
@@ -293,7 +305,7 @@ func (s *Server) executeNativePush(ctx context.Context, lease nativeTaskLease) e
 		if e != nil {
 			return e
 		}
-		raw, e := jsonBytes(Object{"aps": Object{"alert": Object{"title": notification["title"], "body": notification["body"]}, "sound": "default"}, "notificationId": lease.Input.NotificationID, "data": notification["data"]})
+		raw, e := jsonBytes(payload)
 		if e != nil {
 			return e
 		}

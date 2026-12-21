@@ -239,12 +239,18 @@ func (s *Server) deleteCurrentUser(ctx context.Context, r *Request) (Result, err
 		return Result{}, err
 	}
 	defer rollback(tx)
+	if err = lockUser(ctx, tx, r.Principal.UserID); err != nil {
+		return Result{}, err
+	}
 	tag, err := tx.Exec(ctx, "UPDATE users SET deleted_at=NOW(), updated_at=NOW() WHERE id=$1 AND deleted_at IS NULL", r.Principal.UserID)
 	if err != nil {
 		return Result{}, err
 	}
 	if tag.RowsAffected() == 0 {
 		return Result{}, notFound("User", r.Principal.UserID)
+	}
+	if _, err = tx.Exec(ctx, "DELETE FROM llm_preferences WHERE user_id=$1", r.Principal.UserID); err != nil {
+		return Result{}, err
 	}
 	if _, err = tx.Exec(ctx, "UPDATE device_sessions SET revoked_at=NOW() WHERE user_id=$1 AND revoked_at IS NULL", r.Principal.UserID); err != nil {
 		return Result{}, err
@@ -489,6 +495,15 @@ func resetPassword(ctx context.Context, tx pgx.Tx, uid, hash string) error {
 	return nil
 }
 
+// Only self-service password changes and recovery are allowed for the
+// designated model settings account, regardless of family membership.
+func checkAdminResetTarget(username string) error {
+	if isSystemAdmin(username) {
+		return apiError(403, "FORBIDDEN", "This account requires self-service password recovery")
+	}
+	return nil
+}
+
 func (s *Server) adminResetPassword(ctx context.Context, r *Request) (Result, error) {
 	caller := r.Principal
 	target := strings.TrimPrefix(strings.ToLower(text(r.Body["targetUserId"])), "urn:uuid:")
@@ -517,6 +532,13 @@ func (s *Server) adminResetPassword(ctx context.Context, r *Request) (Result, er
 	if err != nil {
 		return Result{}, err
 	}
+	// Follow the same UserSyncState -> FamilySyncState order as other mutations.
+	var cursor int64
+	err = tx.QueryRow(ctx, "SELECT cursor FROM user_sync_states WHERE user_id=$1 FOR UPDATE", target).Scan(&cursor)
+	missingTarget := errors.Is(err, pgx.ErrNoRows)
+	if err != nil && !missingTarget {
+		return Result{}, err
+	}
 	if _, err = lockFamily(ctx, tx, familyID); err != nil {
 		return Result{}, err
 	}
@@ -527,22 +549,20 @@ func (s *Server) adminResetPassword(ctx context.Context, r *Request) (Result, er
 	if err = requireAdmin(role); err != nil {
 		return Result{}, err
 	}
-	var cursor int64
-	err = tx.QueryRow(ctx, "SELECT cursor FROM user_sync_states WHERE user_id=$1 FOR UPDATE", target).Scan(&cursor)
+	if missingTarget {
+		return Result{}, notFound("User", target)
+	}
+	var uid, username string
+	err = tx.QueryRow(ctx, `SELECT u.id, u.username FROM users u JOIN family_members m ON m.user_id=u.id
+		WHERE u.id=$1 AND u.deleted_at IS NULL AND m.family_id=$2
+		  AND m.status='active' AND m.deleted_at IS NULL FOR UPDATE OF u`, target, familyID).Scan(&uid, &username)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Result{}, notFound("User", target)
 	}
 	if err != nil {
 		return Result{}, err
 	}
-	var uid string
-	err = tx.QueryRow(ctx, `SELECT u.id FROM users u JOIN family_members m ON m.user_id=u.id
-		WHERE u.id=$1 AND u.deleted_at IS NULL AND m.family_id=$2
-		  AND m.status='active' AND m.deleted_at IS NULL FOR UPDATE OF u`, target, familyID).Scan(&uid)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return Result{}, notFound("User", target)
-	}
-	if err != nil {
+	if err = checkAdminResetTarget(username); err != nil {
 		return Result{}, err
 	}
 	if _, err = liveSession(ctx, tx, caller.UserID, caller.SessionID); err != nil {

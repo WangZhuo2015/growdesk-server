@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { decodeJwt, SignJWT } from "jose";
 import { buildApiApp } from "../../apps/api/src/app.js";
+import { LlmPreferencesService } from "../../apps/api/src/services/llm-preferences-service.js";
 import { createDatabaseContext } from "../../packages/database/src/client.js";
 import { requireTestDatabaseUrl } from "../../packages/testkit/src/environment.js";
 import type { LlmPreferenceSelection } from "../../packages/contracts/src/llm-preferences.js";
@@ -40,7 +41,7 @@ function readRun(): OwnedRun {
   return run;
 }
 
-test("SH-LLM-PREFERENCES: authenticated per-user selections persist in isolated PostgreSQL", async (t) => {
+test("SH-LLM-PREFERENCES: ordinary accounts can read but cannot change persisted selections", async (t) => {
   const run = readRun();
   const jwtSecret = "test_integration_jwt_secret_min_32_chars_2026";
   const url = requireTestDatabaseUrl(
@@ -98,21 +99,29 @@ test("SH-LLM-PREFERENCES: authenticated per-user selections persist in isolated 
   assert.deepEqual(empty.json(), { data: { preferences: [] } });
 
   const chat: LlmPreferenceSelection = { feature: "chat", source: "api", profileId: "test_profile_a", modelId: "test_model_a" };
-  const savedChat = await put(userA.accessToken, chat);
-  assert.equal(savedChat.statusCode, 200, savedChat.payload);
-  assert.deepEqual(savedChat.json(), { data: chat });
+  const denied = await put(userA.accessToken, chat);
+  assert.equal(denied.statusCode, 403, denied.payload);
+  assert.equal(denied.json().error.code, "FORBIDDEN");
+  assert.deepEqual((await get(userA.accessToken)).json(), { data: { preferences: [] } });
+
+  // Seed existing preferences through the real storage service. Test accounts
+  // must never acquire the privileged username or bypass route authentication.
+  const service = new LlmPreferencesService(context.pool);
+  assert.deepEqual(await service.upsert(userA.user.id, chat), { data: chat });
 
   const overwrite: LlmPreferenceSelection = { ...chat, source: "chatgpt", profileId: "test_profile_b", modelId: "test_model_b" };
-  const updatedChat = await put(userA.accessToken, overwrite);
-  assert.equal(updatedChat.statusCode, 200, updatedChat.payload);
-  assert.deepEqual(updatedChat.json(), { data: overwrite });
+  const deniedOverwrite = await put(userA.accessToken, overwrite);
+  assert.equal(deniedOverwrite.statusCode, 403, deniedOverwrite.payload);
+  assert.equal(deniedOverwrite.json().error.code, "FORBIDDEN");
+  assert.deepEqual((await get(userA.accessToken)).json(), { data: { preferences: [chat] } });
+  assert.deepEqual(await service.upsert(userA.user.id, overwrite), { data: overwrite });
 
   const concurrent: LlmPreferenceSelection[] = [
     { feature: "tips", source: "api", profileId: "test_tips_profile", modelId: "test_tips_model" },
     { feature: "voice", source: "chatgpt", profileId: "test_voice_profile", modelId: "test_voice_model" },
   ];
-  const concurrentResults = await Promise.all(concurrent.map(value => put(userA.accessToken, value)));
-  for (const response of concurrentResults) assert.equal(response.statusCode, 200, response.payload);
+  const concurrentResults = await Promise.all(concurrent.map(value => service.upsert(userA.user.id, value)));
+  assert.deepEqual(concurrentResults, concurrent.map(data => ({ data })));
 
   const userAList = await get(userA.accessToken);
   assert.equal(userAList.statusCode, 200, userAList.payload);
@@ -125,7 +134,9 @@ test("SH-LLM-PREFERENCES: authenticated per-user selections persist in isolated 
   assert.deepEqual(outsiderEmpty.json(), { data: { preferences: [] } });
   const userBChat: LlmPreferenceSelection = { feature: "chat", source: "api", profileId: "test_profile_b_user", modelId: "test_model_b_user" };
   const userBWrite = await put(userB.accessToken, userBChat);
-  assert.equal(userBWrite.statusCode, 200, userBWrite.payload);
+  assert.equal(userBWrite.statusCode, 403, userBWrite.payload);
+  assert.equal(userBWrite.json().error.code, "FORBIDDEN");
+  assert.deepEqual(await service.upsert(userB.user.id, userBChat), { data: userBChat });
   assert.deepEqual(
     (await get(userB.accessToken)).json<{ data: { preferences: LlmPreferenceSelection[] } }>().data.preferences,
     [userBChat],

@@ -368,6 +368,12 @@ func (s *Server) failNativeTask(ctx context.Context, lease nativeTaskLease, caus
 		retryable = true
 	}
 	retry := !cancelled && retryable && (scheduledDaily || lease.Attempt < integer(row["max_attempts"]))
+	summary := "任务未完成，没有提交新的照护记录。"
+	if cancelled {
+		summary = "任务已取消，待确认操作未写入照护记录。"
+	} else if retry {
+		summary = "本次尝试未完成，任务正在重试。"
+	}
 	if retry {
 		status, event = "queued", "attempt_restarted"
 	}
@@ -397,9 +403,15 @@ func (s *Server) failNativeTask(ctx context.Context, lease nativeTaskLease, caus
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE ai_runs SET error_code=$2,error_message=$3,finished_at=CASE WHEN $4 THEN NULL ELSE NOW() END,updated_at=NOW() WHERE id=$1`, lease.ID, code, message, retry)
+	_, err = tx.Exec(ctx, `UPDATE ai_runs SET error_code=$2,error_message=$3,result_summary=$5,
+		finished_at=CASE WHEN $4 THEN NULL ELSE NOW() END,updated_at=NOW() WHERE id=$1`, lease.ID, code, message, retry, summary)
 	if err != nil {
 		return err
+	}
+	if lease.Kind == "voice_transcription" {
+		if err = updateNativeVoiceLogReply(ctx, tx, lease.ID, summary, false); err != nil {
+			return err
+		}
 	}
 	if lease.Input.SnapshotID != "" && !retry {
 		if _, err = tx.Exec(ctx, `UPDATE sync_snapshots SET status='failed',manifest=manifest-'pages',updated_at=NOW() WHERE id=$1`, lease.Input.SnapshotID); err != nil {
@@ -416,6 +428,35 @@ func boolInt(value bool) int64 {
 		return 1
 	}
 	return 0
+}
+
+func failExpiredNativeConfirmation(ctx context.Context, tx pgx.Tx, id string, attempt int64, kind string) error {
+	const code = "CONFIRMATION_EXPIRED"
+	const summary = "确认已过期，提案未执行，草稿已保留。"
+	details, err := jsonText(Object{"code": code, "message": summary, "retryable": false, "attempt": attempt})
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `UPDATE task_executions SET status='failed',lease_owner=NULL,lease_expires_at=NULL,
+		error_details=$2::jsonb,updated_at=NOW() WHERE id=$1 AND status='awaiting_confirmation'`, id, details)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return apiError(409, "CONCURRENCY_CONFLICT", "Confirmation task is no longer awaiting confirmation")
+	}
+	if _, err = tx.Exec(ctx, `UPDATE task_outbox SET dispatch_state='closed',terminal_at=NOW() WHERE aggregate_id=$1`, id); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(ctx, `UPDATE ai_runs SET error_code=$2,error_message=$3,result_summary=$3,finished_at=NOW(),updated_at=NOW() WHERE id=$1`, id, code, summary); err != nil {
+		return err
+	}
+	if kind == "voice_transcription" {
+		if err = updateNativeVoiceLogReply(ctx, tx, id, summary, false); err != nil {
+			return err
+		}
+	}
+	return appendNativeRunEvent(ctx, tx, id, "run_failed", Object{"code": code, "message": summary, "attempt": attempt})
 }
 
 // RunWorkerOnce executes one claimed task and joins its sole heartbeat before
@@ -553,10 +594,34 @@ func (s *Server) ReconcileNativeTasks(ctx context.Context) (int64, error) {
 		if _, err = tx.Exec(ctx, `UPDATE task_outbox SET dispatch_state='closed',terminal_at=NOW() WHERE aggregate_id=$1`, id); err != nil {
 			return 0, err
 		}
-		if _, err = tx.Exec(ctx, `UPDATE ai_runs SET finished_at=NOW(),error_code='TASK_CANCELLED' WHERE id=$1`, id); err != nil {
+		const summary = "任务已取消，待确认操作未写入照护记录。"
+		if _, err = tx.Exec(ctx, `UPDATE ai_runs SET finished_at=NOW(),error_code='TASK_CANCELLED',error_message=$2,result_summary=$2,updated_at=NOW() WHERE id=$1`, id, summary); err != nil {
 			return 0, err
 		}
+		if text(row["kind"]) == "voice_transcription" {
+			if err = updateNativeVoiceLogReply(ctx, tx, id, summary, false); err != nil {
+				return 0, err
+			}
+		}
 		if err = appendNativeRunEvent(ctx, tx, id, "run_cancelled", Object{"attempt": integer(row["attempt"])}); err != nil {
+			return 0, err
+		}
+	}
+	expired, err := many(ctx, tx, `SELECT to_jsonb(t) FROM task_executions t WHERE t.status='awaiting_confirmation'
+		AND t.kind=ANY($1::text[])
+		AND EXISTS(SELECT 1 FROM task_outbox o WHERE o.aggregate_id=t.id AND o.phase_key='native-initial' AND o.payload ? '__native')
+		AND CASE
+			WHEN (t.result_ref->'proposedPlan'->>'expiresAt') ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$'
+				THEN (t.result_ref->'proposedPlan'->>'expiresAt')::timestamptz<=clock_timestamp()
+			ELSE t.updated_at<=clock_timestamp()-INTERVAL '30 minutes'
+		END
+		ORDER BY t.created_at,t.id LIMIT 100 FOR UPDATE OF t SKIP LOCKED`,
+		[]string{"ai_chat_run", "voice_transcription", "medical_ocr", "daily_summary_synthesis"})
+	if err != nil {
+		return 0, err
+	}
+	for _, row := range expired {
+		if err = failExpiredNativeConfirmation(ctx, tx, text(row["id"]), max(int64(1), integer(row["attempt"])), text(row["kind"])); err != nil {
 			return 0, err
 		}
 	}
@@ -569,7 +634,7 @@ func (s *Server) ReconcileNativeTasks(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	cleaned, err := s.ReconcileNativeObjects(ctx)
-	return int64(len(rows)) + cleaned, err
+	return int64(len(rows)+len(expired)) + cleaned, err
 }
 func (s *Server) RunScheduler(ctx context.Context) error {
 	for ctx.Err() == nil {

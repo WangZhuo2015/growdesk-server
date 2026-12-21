@@ -1,0 +1,18 @@
+[Unit]
+Description=GrowDesk backup %i
+After=docker.service growdesk-minio.service
+OnFailure=growdesk-backup-alert@%i.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I -B /usr/local/libexec/growdesk-backup.py %i
+ExecStartPost=/usr/bin/rm -f /var/lib/growdesk-backup-alerts/%i
+TimeoutStartSec=45min
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/growdesk /var/lib/growdesk-backup-alerts
+PrivateTmp=yes
+NoNewPrivileges=yes

@@ -44,6 +44,8 @@ model User {
   agentVoiceLogs          AgentVoiceLog[]
   recordSnapshots         RecordSnapshot[]
   llmPreferences          LlmPreference[]
+  mcpOAuthAuthorizationCodes McpOAuthAuthorizationCode[]
+  mcpOAuthGrants          McpOAuthGrant[]
 
   @@index([deletedAt, id], name: "ix_users_deleted_id")
   @@map("users")
@@ -71,6 +73,7 @@ model Family {
   bookStatuses FamilyBookStatus[]
   formulaProducts FormulaProduct[]
   diaperRecords   DiaperRecord[]
+  medicationRecords MedicationRecord[]
   sleepRecords    SleepRecord[]
   foodRecords     FoodRecord[]
   foodStatuses    FamilyFoodStatus[]
@@ -88,6 +91,8 @@ model Family {
   aiArchiveEntries   AiArchiveEntry[]
   agentVoiceLogs     AgentVoiceLog[]
   recordSnapshots    RecordSnapshot[]
+  mcpOAuthGrants     McpOAuthGrant[]
+  mcpOAuthAuthorizationCodes McpOAuthAuthorizationCode[]
 
   @@index([deletedAt, id], name: "ix_families_deleted_id")
   @@map("families")
@@ -133,6 +138,7 @@ model Baby {
   timelineEntries TimelineEntry[]
   feedingRecords  FeedingRecord[]
   diaperRecords   DiaperRecord[]
+  medicationRecords MedicationRecord[]
   sleepRecords    SleepRecord[]
   foodRecords     FoodRecord[]
   foodPlan        BabyFoodPlan?
@@ -148,6 +154,8 @@ model Baby {
   dailySummaries  DailySummary[]
   agentVoiceLogs   AgentVoiceLog[]
   recordSnapshots  RecordSnapshot[]
+  mcpOAuthGrants   McpOAuthGrant[]
+  mcpOAuthAuthorizationCodes McpOAuthAuthorizationCode[]
 
   // The composite key is the family boundary used by every baby-owned table.
   @@unique([familyId, id], name: "uq_babies_family_id_id")
@@ -217,6 +225,8 @@ model DeviceSession {
   user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
   refreshCredentials RefreshCredential[]
   bffSessions        BffSession[]
+  mcpOAuthGrants    McpOAuthGrant[]
+  mcpOAuthAuthorizationCodes McpOAuthAuthorizationCode[]
 
   @@index([userId, revokedAt, absoluteExpiresAt], name: "ix_device_sessions_user_valid")
   @@map("device_sessions")
@@ -552,6 +562,31 @@ model FormulaProduct {
 
   @@index([familyId, isArchived, deletedAt], name: "ix_formula_products_family")
   @@map("formula_products")
+  @@schema("public")
+}
+
+model MedicationRecord {
+  id               String    @id
+  familyId         String    @map("family_id")
+  babyId           String    @map("baby_id")
+  medicineName     String    @map("medicine_name")
+  administeredAt       DateTime  @map("administered_at") @db.Timestamptz(3)
+  doseAmount        Float    @map("dose_amount")
+  doseUnit          String   @map("dose_unit")
+  notes            String?
+  source           String    @default("manual")
+  sourceAgent      String?   @map("source_agent")
+  recordedByUserId String?   @map("recorded_by_user_id")
+  version          Int       @default(1)
+  deletedAt        DateTime? @map("deleted_at") @db.Timestamptz(3)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz(3)
+  family           Family    @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  baby             Baby      @relation(fields: [familyId, babyId], references: [familyId, id], onDelete: Cascade)
+
+  @@index([babyId, deletedAt, administeredAt(sort: Desc), id(sort: Desc)], name: "ix_medication_records_baby_timeline")
+  @@index([familyId, deletedAt, administeredAt(sort: Desc)], name: "ix_medication_records_family_timeline")
+  @@map("medication_records")
   @@schema("public")
 }
 
@@ -1180,12 +1215,100 @@ model LlmPreference {
   source    String   @db.VarChar(16)
   profileId String   @map("profile_id") @db.VarChar(100)
   modelId   String   @map("model_id") @db.VarChar(200)
+  reasoningEffort String? @map("reasoning_effort") @db.VarChar(16)
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(3)
   user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@id([userId, feature], map: "llm_preferences_pkey")
   @@map("llm_preferences")
+  @@schema("public")
+}
+
+model McpOAuthClient {
+  clientId                  String                       @id @map("client_id")
+  clientName                String                       @map("client_name") @db.VarChar(200)
+  redirectUris              String[]                     @map("redirect_uris")
+  tokenEndpointAuthMethod   String                       @default("none") @map("token_endpoint_auth_method") @db.VarChar(32)
+  clientSecretHash          String?                      @map("client_secret_hash") @db.Char(64)
+  scope                     String[]                     @default(["app:read", "app:write", "baby:read", "baby:write"])
+  createdAt                 DateTime                     @default(now()) @map("created_at") @db.Timestamptz(3)
+  authorizationCodes       McpOAuthAuthorizationCode[]
+  grants                    McpOAuthGrant[]
+  refreshCredentials        McpOAuthRefreshCredential[]
+
+  @@map("mcp_oauth_clients")
+  @@schema("public")
+}
+
+model McpOAuthAuthorizationCode {
+  codeHash      String          @id @map("code_hash") @db.Char(64)
+  clientId      String          @map("client_id")
+  userId        String          @map("user_id")
+  sessionId     String          @map("session_id")
+  familyId      String          @map("family_id")
+  babyId        String          @map("baby_id")
+  redirectUri   String          @map("redirect_uri")
+  codeChallenge String          @map("code_challenge") @db.Char(43)
+  scope         String[]
+  resource      String
+  state         String?
+  expiresAt     DateTime        @map("expires_at") @db.Timestamptz(3)
+  usedAt        DateTime?       @map("used_at") @db.Timestamptz(3)
+  createdAt     DateTime        @default(now()) @map("created_at") @db.Timestamptz(3)
+  client        McpOAuthClient  @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  user          User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session       DeviceSession   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  family        Family          @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  baby          Baby            @relation(fields: [familyId, babyId], references: [familyId, id], onDelete: Cascade)
+
+  @@index([userId, expiresAt], name: "ix_mcp_oauth_codes_user_expires")
+  @@index([sessionId, expiresAt], name: "ix_mcp_oauth_codes_session_expires")
+  @@map("mcp_oauth_authorization_codes")
+  @@schema("public")
+}
+
+model McpOAuthGrant {
+  id               String                       @id @db.Uuid
+  clientId         String                       @map("client_id")
+  userId           String                       @map("user_id")
+  sessionId        String                       @map("session_id")
+  familyId         String                       @map("family_id")
+  babyId           String                       @map("baby_id")
+  scope            String[]
+  resource         String
+  createdAt        DateTime                     @default(now()) @map("created_at") @db.Timestamptz(3)
+  expiresAt        DateTime                     @map("expires_at") @db.Timestamptz(3)
+  revokedAt        DateTime?                    @map("revoked_at") @db.Timestamptz(3)
+  client           McpOAuthClient               @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  user             User                         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  session          DeviceSession                @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  family           Family                       @relation(fields: [familyId], references: [id], onDelete: Cascade)
+  baby             Baby                         @relation(fields: [familyId, babyId], references: [familyId, id], onDelete: Cascade)
+  refreshCredentials McpOAuthRefreshCredential[]
+
+  @@index([userId, revokedAt, expiresAt], name: "ix_mcp_oauth_grants_user_live")
+  @@index([sessionId, revokedAt, expiresAt], name: "ix_mcp_oauth_grants_session_live")
+  @@index([familyId, babyId, revokedAt], name: "ix_mcp_oauth_grants_baby_live")
+  @@map("mcp_oauth_grants")
+  @@schema("public")
+}
+
+model McpOAuthRefreshCredential {
+  tokenHash      String       @id @map("token_hash") @db.Char(64)
+  grantId        String       @map("grant_id") @db.Uuid
+  clientId       String       @map("client_id")
+  parentTokenHash String?     @map("parent_token_hash") @db.Char(64)
+  replacedByHash String?      @map("replaced_by_hash") @db.Char(64)
+  createdAt      DateTime     @default(now()) @map("created_at") @db.Timestamptz(3)
+  expiresAt      DateTime     @map("expires_at") @db.Timestamptz(3)
+  usedAt         DateTime?    @map("used_at") @db.Timestamptz(3)
+  revokedAt      DateTime?    @map("revoked_at") @db.Timestamptz(3)
+  client         McpOAuthClient @relation(fields: [clientId], references: [clientId], onDelete: Cascade)
+  grant          McpOAuthGrant  @relation(fields: [grantId], references: [id], onDelete: Cascade)
+
+  @@index([grantId, revokedAt, expiresAt], name: "ix_mcp_oauth_refresh_grant_live")
+  @@map("mcp_oauth_refresh_credentials")
   @@schema("public")
 }
 

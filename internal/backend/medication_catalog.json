@@ -1,0 +1,201 @@
+[
+  {
+    "id": "motrin20",
+    "name": "美林 布洛芬混悬液 20 mg/mL",
+    "ingredient": "布洛芬",
+    "aliases": [
+      "美林",
+      "布洛芬",
+      "布洛伪麻",
+      "motrin",
+      "ibuprofen",
+      "advil"
+    ],
+    "mgPerMl": 20,
+    "minHours": 6,
+    "maxCount": 4,
+    "maxSingleMgKg": 10,
+    "maxDailyMgKg": 40,
+    "weightBands": [
+      [
+        10,
+        15,
+        4
+      ],
+      [
+        16,
+        21,
+        5
+      ],
+      [
+        22,
+        27,
+        8
+      ],
+      [
+        28,
+        32,
+        10
+      ]
+    ],
+    "usage": "用于退热或缓解疼痛。核对瓶身浓度，按该瓶说明书或医嘱摇匀后用配套量具口服。",
+    "tips": "1岁以下使用此规格应由医生指导。明显脱水应就医，患肾病时请咨询医生。曾对布洛芬过敏者禁用。请勿自行交替使用退热药。",
+    "sourceUrl": "https://www.xian-janssen.com.cn/sites/default/files/PDF/msl_0.pdf",
+    "ruleSourceUrl": "https://wjw.beijing.gov.cn/bmfw_20143/jkzs/jksh/202212/t20221219_2880565.html",
+    "maxDailyMg": null
+  },
+  {
+    "id": "motrin40",
+    "name": "美林 布洛芬混悬滴剂 40 mg/mL",
+    "ingredient": "布洛芬",
+    "aliases": [
+      "美林",
+      "布洛芬",
+      "布洛伪麻",
+      "motrin",
+      "ibuprofen",
+      "advil"
+    ],
+    "mgPerMl": 40,
+    "minHours": 6,
+    "maxCount": 4,
+    "maxSingleMgKg": 10,
+    "maxDailyMgKg": 40,
+    "weightBands": [
+      [
+        5.5,
+        8,
+        1.25
+      ],
+      [
+        8.1,
+        12,
+        1.875
+      ],
+      [
+        12.1,
+        15.9,
+        2.5
+      ]
+    ],
+    "usage": "用于退热或缓解疼痛。核对瓶身浓度，按该瓶说明书或医嘱摇匀后用配套量具口服。",
+    "tips": "6月龄以下应遵医嘱。明显脱水应就医，患肾病时请咨询医生。曾对布洛芬过敏者禁用。请勿自行交替使用退热药。",
+    "sourceUrl": "https://www.xian-janssen.com.cn/sites/default/files/PDF/mei_lin_bu_luo_fen_hun_xuan_di_ji_shuo_ming_shu_2020nian_02yue_17ri_yao_jian_ju_pi_zhun_ban_-msd_insert_approved_by_ha_on_17_feb_2020__0.pdf",
+    "ruleSourceUrl": "https://wjw.beijing.gov.cn/bmfw_20143/jkzs/jksh/202212/t20221219_2880565.html",
+    "maxDailyMg": null
+  },
+  {
+    "id": "tylenol32",
+    "name": "泰诺林 对乙酰氨基酚口服混悬液 32 mg/mL",
+    "ingredient": "对乙酰氨基酚",
+    "aliases": [
+      "泰诺",
+      "对乙酰氨基酚",
+      "扑热息痛",
+      "氨酚",
+      "acetaminophen",
+      "paracetamol",
+      "tylenol",
+      "apap"
+    ],
+    "mgPerMl": 32,
+    "minHours": 4,
+    "maxCount": 4,
+    "maxSingleMgKg": 15,
+    "maxDailyMgKg": 60,
+    "weightBands": [
+      [
+        12,
+        15,
+        3
+      ],
+      [
+        16,
+        21,
+        5
+      ],
+      [
+        22,
+        27,
+        8
+      ],
+      [
+        28,
+        32,
+        10
+      ]
+    ],
+    "usage": "用于退热或缓解疼痛。核对瓶身浓度，按该瓶说明书或医嘱摇匀后用配套量具口服。",
+    "tips": "1岁以下应在医生指导下使用。核对感冒药成分；疑似过量即使暂时无症状，也应立即就医。请勿自行交替使用退热药。",
+    "sourceUrl": "https://www.xian-janssen.com.cn/sites/default/files/PDF/tsl_0.pdf",
+    "ruleSourceUrl": "https://wjw.beijing.gov.cn/bmfw_20143/jkzs/jksh/202212/t20221219_2880565.html",
+    "maxDailyMg": 2000
+  },
+  {
+    "id": "tylenol100",
+    "name": "泰诺林 对乙酰氨基酚混悬滴剂 100 mg/mL",
+    "ingredient": "对乙酰氨基酚",
+    "aliases": [
+      "泰诺",
+      "对乙酰氨基酚",
+      "扑热息痛",
+      "氨酚",
+      "acetaminophen",
+      "paracetamol",
+      "tylenol",
+      "apap"
+    ],
+    "mgPerMl": 100,
+    "minHours": 4,
+    "maxCount": 4,
+    "maxSingleMgKg": 15,
+    "maxDailyMgKg": 60,
+    "weightBands": [
+      [
+        10,
+        15,
+        1.5
+      ],
+      [
+        16,
+        21,
+        2
+      ],
+      [
+        22,
+        27,
+        3
+      ],
+      [
+        28,
+        32,
+        3.5
+      ]
+    ],
+    "usage": "用于退热或缓解疼痛。核对瓶身浓度，按该瓶说明书或医嘱摇匀后用配套量具口服。",
+    "tips": "1岁以下应在医生指导下使用。核对感冒药成分；疑似过量即使暂时无症状，也应立即就医。请勿自行交替使用退热药。",
+    "sourceUrl": "https://www.xian-janssen.com.cn/sites/default/files/PDF/tsd_0.pdf",
+    "ruleSourceUrl": "https://wjw.beijing.gov.cn/bmfw_20143/jkzs/jksh/202212/t20221219_2880565.html",
+    "maxDailyMg": 2000
+  },
+  {
+    "id": "ors3",
+    "name": "口服补液盐Ⅲ",
+    "ingredient": "口服补液盐Ⅲ",
+    "aliases": [
+      "口服补液盐",
+      "ors"
+    ],
+    "mgPerMl": null,
+    "minHours": null,
+    "maxCount": null,
+    "maxSingleMgKg": null,
+    "maxDailyMgKg": null,
+    "weightBands": [],
+    "usage": "用于腹泻时口服补液。整袋按包装注明的水量充分溶解，少量多次喂服。",
+    "tips": "核对规格和配水量，记录实际喝下的液量。持续呕吐、喝不进去或明显少尿时应就医。",
+    "sourceUrl": "https://wjw.beijing.gov.cn/bmfw_20143/jkzs/jksh/202608/t20260831_4844033.html",
+    "ruleSourceUrl": null,
+    "maxDailyMg": null
+  }
+]

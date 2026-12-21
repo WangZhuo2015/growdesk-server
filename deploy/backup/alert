@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+case "$1" in postgres|minio|verify|selftest) ;; *) exit 2;; esac
+msg="GrowDesk backup FAILED ($1) at $(date -u +%FT%TZ). Check journalctl -u growdesk-backup@$1.service"
+printf '%s\n' "$msg" > "/var/lib/growdesk-backup-alerts/$1"
+logger -p daemon.alert -t growdesk-backup -- "$msg"
+if [ "$1" != selftest ]; then
+    printf '%s\n' "$msg" | wall -n
+fi

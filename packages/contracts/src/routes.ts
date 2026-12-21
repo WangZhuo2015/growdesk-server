@@ -201,15 +201,18 @@ import {
 } from "./knowledge.js";
 import { AppConfigResponseSchema } from "./appConfig.js";
 import {
-  OAuthServerMetadataSchema,
   OAuthProtectedResourceMetadataSchema,
-  OAuthTokenRequestSchema,
-  OAuthTokenResponseSchema,
-  OAuthRevokeTokenRequestSchema,
   OAuthRevokeTokenResponseSchema,
   McpRpcRequestSchema,
   McpRpcResponseSchema,
 } from "./mcp.js";
+import {
+  McpOAuthServerMetadataSchema,
+  McpOAuthTokenRequestSchema,
+  McpOAuthTokenResponseSchema,
+  McpOAuthRevokeRequestSchema,
+  McpOAuthProtocolErrorSchema,
+} from "./mcp-oauth.js";
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
 
@@ -219,7 +222,7 @@ export interface RouteDefinition {
   operationId: string;
   summary: string;
   tags: string[];
-  implementationStatus: "READY" | "READY_TEST_SAMPLE" | "PLANNED_SH02" | "PLANNED_SH03" | "PLANNED_SH04F" | "PLANNED_SH04S" | "PLANNED_SH04D" | "PLANNED_SH04FO" | "PLANNED_SH04SU" | "PLANNED_SH04G" | "PLANNED_SH04N" | "PLANNED_SH04T" | "PLANNED_SH06" | "PLANNED_SH07" | "PLANNED_SH08" | "PLANNED_SH09" | "PLANNED_PASSPORT" | "READY_PASSPORT";
+  implementationStatus: "READY" | "READY_TEST_SAMPLE" | "PLANNED_SH02" | "PLANNED_SH03" | "PLANNED_SH04F" | "PLANNED_SH04S" | "PLANNED_SH04D" | "PLANNED_SH04FO" | "PLANNED_SH04SU" | "PLANNED_SH04G" | "PLANNED_SH04N" | "PLANNED_SH04T" | "PLANNED_SH06" | "PLANNED_SH07" | "PLANNED_SH08" | "PLANNED_SH09";
   body?: TSchema;
   params?: TSchema;
   querystring?: TSchema;
@@ -1767,7 +1770,7 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
     summary: "OAuth 2.1 authorization server discovery metadata (RFC8414)",
     tags: ["OAuth"],
     implementationStatus: "PLANNED_SH08",
-    responses: { 200: OAuthServerMetadataSchema },
+    responses: { 200: McpOAuthServerMetadataSchema },
   },
   {
     method: "GET",
@@ -1794,8 +1797,8 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
     summary: "Exchange authorization code or refresh token for MCP bearer token",
     tags: ["OAuth"],
     implementationStatus: "PLANNED_SH08",
-    body: OAuthTokenRequestSchema,
-    responses: { 200: OAuthTokenResponseSchema, 400: ApiErrorRef, 401: ApiErrorRef },
+    body: McpOAuthTokenRequestSchema,
+    responses: { 200: McpOAuthTokenResponseSchema, 400: McpOAuthProtocolErrorSchema, 401: McpOAuthProtocolErrorSchema },
   },
   {
     method: "POST",
@@ -1804,7 +1807,7 @@ export const ROUTE_DEFINITIONS: RouteDefinition[] = [
     summary: "Revoke MCP OAuth access or refresh token",
     tags: ["OAuth"],
     implementationStatus: "PLANNED_SH08",
-    body: OAuthRevokeTokenRequestSchema,
+    body: McpOAuthRevokeRequestSchema,
     responses: { 200: OAuthRevokeTokenResponseSchema, 400: ApiErrorRef },
   },
   {

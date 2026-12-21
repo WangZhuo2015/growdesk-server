@@ -94,25 +94,12 @@ func (s *Server) executeNativeTask(ctx context.Context, lease nativeTaskLease) e
 	}
 	// Validate executable proposals now and again on confirmation. A model
 	// cannot smuggle a family/user/id/source into the command boundary.
-	for _, action := range answer.Actions {
-		if action.EntityType != "feeding" || action.Operation != "create" {
-			return providerFailure("AI_ACTION_UNSUPPORTED", "Only feeding-create proposals are supported by the frozen confirmation contract", false)
-		}
-		body := copyObject(action.Payload)
-		for _, key := range []string{"userId", "familyId", "babyId", "id", "source", "sourceAgent"} {
-			delete(body, key)
-		}
-		if value := body["amountMl"]; value != nil {
-			body["amountMl"] = text(value)
-		}
-		route := s.Contract.ByID["createFeedingRecord"]
-		schema := route.Operation.RequestBody.Value.Content.Get("application/json").Schema.Value
-		if err := normalizeBody(schema, body); err != nil {
+	for i := range answer.Actions {
+		action, err := s.normalizeNativeProposalAction(answer.Actions[i])
+		if err != nil {
 			return err
 		}
-		if err := schema.VisitJSON(schemaJSONValue(body), wireFormats...); err != nil {
-			return providerFailure("AI_ACTION_INVALID", "Provider proposed an invalid feeding record", false)
-		}
+		answer.Actions[i] = action
 	}
 	tx, err := s.DB.Begin(ctx)
 	if err != nil {
@@ -150,6 +137,8 @@ func (s *Server) executeNativeTask(ctx context.Context, lease nativeTaskLease) e
 		}
 		proposal = Object{"planHash": hash, "actions": actions, "expiresAt": iso(time.Now().Add(10 * time.Minute))}
 		result["proposedPlan"] = proposal
+		answer.Text = nativePendingActionSummary(answer.Actions)
+		result["text"] = answer.Text
 		status = "awaiting_confirmation"
 	}
 	traces := []any{Object{"type": "llm_model", "llm": modelInfo}}
@@ -168,11 +157,14 @@ func (s *Server) executeNativeTask(ctx context.Context, lease nativeTaskLease) e
 		return err
 	}
 	if lease.Kind == "voice_transcription" {
+		voiceReply := answer.Text
+		if status == "awaiting_confirmation" {
+			voiceReply = nativePendingActionSummary(answer.Actions)
+		}
 		if _, err = tx.Exec(ctx, `UPDATE ai_messages SET content=$2 WHERE id=$1 AND session_id=$3 AND role='user'`, input.MessageID, transcript, input.SessionID); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, `INSERT INTO agent_voice_logs(id,user_id,family_id,baby_id,prompt,reply,is_async,is_fast_path,acknowledged,created_at)
-			VALUES($1,$2,$3,$4,$5,$6,true,false,false,NOW())`, lease.ID, input.UserID, input.FamilyID, input.BabyID, transcript, answer.Text); err != nil {
+		if err = upsertNativeVoiceLog(ctx, tx, lease, input, transcript, voiceReply); err != nil {
 			return err
 		}
 		result["transcript"] = transcript
@@ -233,6 +225,109 @@ func (s *Server) executeNativeTask(ctx context.Context, lease nativeTaskLease) e
 	return tx.Commit(ctx)
 }
 
+func (s *Server) normalizeNativeProposalAction(action nativeAIAction) (nativeAIAction, error) {
+	if action.EntityType != "feeding" || action.Operation != "create" {
+		return nativeAIAction{}, providerFailure("AI_ACTION_UNSUPPORTED", "Only feeding-create proposals are supported by the frozen confirmation contract", false)
+	}
+	body := copyObject(action.Payload)
+	for _, key := range []string{"userId", "familyId", "babyId", "id", "source", "sourceAgent"} {
+		delete(body, key)
+	}
+	if value := body["amountMl"]; value != nil {
+		body["amountMl"] = text(value)
+	}
+	route := s.Contract.ByID["createFeedingRecord"]
+	if route == nil || route.Operation.RequestBody == nil {
+		return nativeAIAction{}, errors.New("feeding create contract is unavailable")
+	}
+	schema := route.Operation.RequestBody.Value.Content.Get("application/json").Schema.Value
+	if err := normalizeBody(schema, body); err != nil {
+		return nativeAIAction{}, err
+	}
+	if err := schema.VisitJSON(schemaJSONValue(body), wireFormats...); err != nil {
+		return nativeAIAction{}, providerFailure("AI_ACTION_INVALID", "Provider proposed an invalid feeding record", false)
+	}
+	if _, err := careValues(careSpecs[0], body, true); err != nil {
+		return nativeAIAction{}, providerFailure("AI_ACTION_INVALID", "Provider proposed an unpersistable feeding record", false)
+	}
+	// Persist the same server-selected source that confirmation will write.
+	body["source"], body["sourceAgent"] = "ai_chat", "ai_chat"
+	action.Payload = body
+	action.Summary = nativeFeedingSummary(body, "新增")
+	return action, nil
+}
+
+func nativeFeedingSummary(fields Object, prefix string) string {
+	parts := make([]string, 0, 5)
+	switch text(fields["feedingType"]) {
+	case "breast":
+		parts = append(parts, "亲喂")
+	case "bottle":
+		parts = append(parts, "瓶喂")
+	case "formula":
+		parts = append(parts, "配方奶")
+	case "mixed":
+		parts = append(parts, "混合喂养")
+	}
+	if amount := text(fields["amountMl"]); amount != "" {
+		parts = append(parts, amount+" ml")
+	}
+	if left := text(fields["leftMinutes"]); left != "" && left != "0" {
+		parts = append(parts, "左侧 "+left+" 分钟")
+	}
+	if right := text(fields["rightMinutes"]); right != "" && right != "0" {
+		parts = append(parts, "右侧 "+right+" 分钟")
+	}
+	if occurredAt := text(fields["occurredAt"]); occurredAt != "" {
+		parts = append(parts, "时间 "+occurredAt)
+	}
+	if boolean(fields["spitUp"]) || text(fields["spitUp"]) == "true" {
+		parts = append(parts, "有溢奶")
+	}
+	if len(parts) == 0 {
+		return prefix + "喂养记录"
+	}
+	return prefix + "喂养记录（" + strings.Join(parts, "，") + "）"
+}
+
+func nativePendingActionSummary(actions []nativeAIAction) string {
+	parts := make([]string, 0, len(actions))
+	for _, action := range actions {
+		parts = append(parts, action.Summary)
+	}
+	if len(parts) == 0 {
+		return "等待确认，尚未写入照护记录。"
+	}
+	return "待确认，尚未写入照护记录：" + strings.Join(parts, "，")
+}
+
+func upsertNativeVoiceLog(ctx context.Context, tx pgx.Tx, lease nativeTaskLease, input nativeTaskInput, transcript, reply string) error {
+	tag, err := tx.Exec(ctx, `INSERT INTO agent_voice_logs(id,user_id,family_id,baby_id,prompt,reply,is_async,is_fast_path,acknowledged,created_at)
+		VALUES($1,$2,$3,$4,$5,$6,true,false,false,NOW())
+		ON CONFLICT(id) DO UPDATE SET prompt=EXCLUDED.prompt,reply=EXCLUDED.reply,is_async=true,is_fast_path=false,
+			acknowledged=false,created_at=NOW()
+		WHERE agent_voice_logs.user_id=EXCLUDED.user_id AND agent_voice_logs.family_id=EXCLUDED.family_id AND agent_voice_logs.baby_id=EXCLUDED.baby_id`,
+		lease.ID, input.UserID, input.FamilyID, input.BabyID, transcript, reply)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("voice log run scope changed")
+	}
+	return nil
+}
+
+func updateNativeVoiceLogReply(ctx context.Context, tx pgx.Tx, runID, reply string, required bool) error {
+	tag, err := tx.Exec(ctx, `UPDATE agent_voice_logs SET reply=$2,acknowledged=false,created_at=NOW() WHERE id=$1`, runID, reply)
+	if err != nil {
+		return err
+	}
+	if required && tag.RowsAffected() != 1 {
+		return errors.New("voice log for run is missing")
+	}
+	return nil
+}
+
 func (s *Server) nativeDailySummaryPrompt(ctx context.Context, input nativeTaskInput) (string, error) {
 	var prompt string
 	_, err := s.readSnapshot(ctx, func(q Querier) (Result, error) {
@@ -259,6 +354,9 @@ func (s *Server) nativeDailySummaryPrompt(ctx context.Context, input nativeTaskI
 			clock := pgx.Identifier{d.Clock}.Sanitize()
 			filter := clock + ">=$3 AND " + clock + "<$4"
 			args := []any{input.FamilyID, input.BabyID, day, end}
+			if kind == "sleep" {
+				filter = "started_at < $4 AND (ended_at > $3 OR ended_at IS NULL)"
+			}
 			if kind == "food" {
 				filter = "record_date=$3"
 				args = []any{input.FamilyID, input.BabyID, input.TargetDate}
@@ -276,6 +374,27 @@ func (s *Server) nativeDailySummaryPrompt(ctx context.Context, input nativeTaskI
 				value, e := snapshotRecordDTO(kind, row)
 				if e != nil {
 					return Result{}, e
+				}
+				if kind == "sleep" {
+					start, err := asTime(row["started_at"])
+					if err != nil {
+						return Result{}, err
+					}
+					if start.Before(day) {
+						value["startedAt"], value["continuedFromPreviousDay"] = iso(day), true
+						// No per-waking timestamps exist. Don't count the same
+						// whole-session total on each subsequent day.
+						delete(value, "nightWakingCount")
+					}
+					if row["ended_at"] != nil {
+						stop, err := asTime(row["ended_at"])
+						if err != nil {
+							return Result{}, err
+						}
+						if stop.After(end) {
+							value["endedAt"], value["continuesNextDay"] = iso(end), true
+						}
+					}
 				}
 				values = append(values, value)
 			}

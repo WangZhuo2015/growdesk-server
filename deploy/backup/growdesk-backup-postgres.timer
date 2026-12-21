@@ -1,0 +1,11 @@
+[Unit]
+Description=GrowDesk scheduled postgres backup task
+
+[Timer]
+OnCalendar=*-*-* 19:15:00 UTC
+Unit=growdesk-backup@postgres.service
+Persistent=true
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

@@ -4,7 +4,8 @@ import {
   LLM_PREFERENCE_ROUTE_DEFINITIONS,
   type LlmPreferenceSelection,
 } from "@growdesk/contracts";
-import { BadRequestError } from "@growdesk/database";
+import { BadRequestError, DatabaseError } from "@growdesk/database";
+import { isSystemAdmin } from "../system-role.js";
 import { LlmPreferencesService } from "../services/llm-preferences-service.js";
 
 const preferenceFields = new Set(["feature", "source", "profileId", "modelId"]);
@@ -41,5 +42,11 @@ export const llmPreferencesRoutes: FastifyPluginAsync<{ pool: pg.Pool }> = async
       }
     },
     schema: schema("upsertWebAiPreference"),
-  }, async request => service.upsert(request.principal!.userId, request.body));
+  }, async request => {
+    const principal = request.principal!;
+    if (!isSystemAdmin(principal.username)) {
+      throw new DatabaseError("This account cannot change AI preferences", "FORBIDDEN", 403);
+    }
+    return service.upsert(principal.userId, request.body);
+  });
 };

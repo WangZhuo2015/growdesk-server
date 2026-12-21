@@ -138,9 +138,7 @@ func (s *Server) mutateMedicalReport(ctx context.Context, r *Request, operation 
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	if operation == "delete" {
-		// Reference deletion increments the projection version, not the report
-		// version. Preserve the tombstone behavior; snapshot restore is separate.
-		if _, err = tx.Exec(ctx, "UPDATE medical_reports SET deleted_at=$4,updated_at=$4 WHERE id=$1 AND family_id=$2 AND baby_id=$3", id, scope.FamilyID, scope.BabyID, now); err != nil { return Result{}, err }
+		if _, err = tx.Exec(ctx, "UPDATE medical_reports SET deleted_at=$4,updated_at=$4,version=version+1 WHERE id=$1 AND family_id=$2 AND baby_id=$3", id, scope.FamilyID, scope.BabyID, now); err != nil { return Result{}, err }
 		if _, err = tx.Exec(ctx, "UPDATE timeline_entries SET deleted_at=$4,updated_at=$4,version=version+1 WHERE entity_type='medical' AND entity_id=$1 AND family_id=$2 AND baby_id=$3", id, scope.FamilyID, scope.BabyID, now); err != nil { return Result{}, err }
 	} else {
 		values := Object{"updated_at": now}
@@ -180,13 +178,17 @@ func (s *Server) mutateMedicalReport(ctx context.Context, r *Request, operation 
 			}
 		}
 	}
-	if _, err = tx.Exec(ctx, "UPDATE family_sync_states SET cursor=$2,updated_at=$3 WHERE family_id=$1", scope.FamilyID, cursor+1, now); err != nil { return Result{}, err }
 	if operation == "delete" { result, err = ok(Object{"id": id, "deleted": true}) } else {
 		row, queryErr := readMedicalReport(ctx, tx, scope, id)
 		if queryErr != nil { return Result{}, queryErr }
 		if operation == "create" { result, err = created(medicalReportDTO(row)) } else { result, err = ok(medicalReportDTO(row)) }
 	}
 	if err != nil { return Result{}, err }
+	data := obj(obj(result.Body)["data"])
+	if operation == "delete" {
+		data = Object{"id":id, "babyId":scope.BabyID, "version":baseVersion+1, "deleted":true}
+	}
+	if err = appendFamilyChange(ctx, tx, scope.FamilyID, "medical", data); err != nil { return Result{}, err }
 	if err = tx.Commit(ctx); err != nil { return Result{}, err }
 	return result, nil
 }

@@ -403,8 +403,15 @@ func cancelTaskTx(ctx context.Context, tx pgx.Tx, id string) error {
 	if _, err = tx.Exec(ctx, `UPDATE task_outbox SET dispatch_state='closed',terminal_at=NOW() WHERE aggregate_id=$1`, id); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(ctx, `UPDATE ai_runs SET proposed_plan=NULL,finished_at=NOW(),error_code='TASK_CANCELLED',updated_at=NOW() WHERE id=$1`, id); err != nil {
+	summary := "任务已取消，待确认操作未写入照护记录。"
+	if _, err = tx.Exec(ctx, `UPDATE ai_runs SET proposed_plan=NULL,result_summary=$2,finished_at=NOW(),error_code='TASK_CANCELLED',
+		error_message=$3,updated_at=NOW() WHERE id=$1`, id, summary, summary); err != nil {
 		return err
+	}
+	if text(row["kind"]) == "voice_transcription" {
+		if err = updateNativeVoiceLogReply(ctx, tx, id, summary, false); err != nil {
+			return err
+		}
 	}
 	return appendNativeRunEvent(ctx, tx, id, "run_cancelled", Object{"attempt": max(int64(1), integer(row["attempt"]))})
 }
@@ -464,8 +471,14 @@ func (s *Server) retryNativeAIRun(ctx context.Context, r *Request) (Result, erro
 	if _, err = tx.Exec(ctx, `UPDATE task_outbox SET dispatch_state='active',next_dispatch_at=NOW(),terminal_at=NULL WHERE aggregate_id=$1 AND phase_key='native-initial'`, r.Params["id"]); err != nil {
 		return Result{}, err
 	}
-	if _, err = tx.Exec(ctx, `UPDATE ai_runs SET error_code=NULL,error_message=NULL,proposed_plan=NULL,result_summary=NULL,started_at=NULL,finished_at=NULL,updated_at=NOW() WHERE id=$1`, r.Params["id"]); err != nil {
+	retrySummary := "任务正在重试，上一轮未完成。"
+	if _, err = tx.Exec(ctx, `UPDATE ai_runs SET error_code=NULL,error_message=NULL,proposed_plan=NULL,result_summary=$2,started_at=NULL,finished_at=NULL,updated_at=NOW() WHERE id=$1`, r.Params["id"], retrySummary); err != nil {
 		return Result{}, err
+	}
+	if kind == "voice_transcription" {
+		if err = updateNativeVoiceLogReply(ctx, tx, r.Params["id"], "语音任务正在重试，上一轮未完成。", false); err != nil {
+			return Result{}, err
+		}
 	}
 	if err = appendNativeRunEvent(ctx, tx, r.Params["id"], "attempt_restarted", Object{"attempt": next}); err != nil {
 		return Result{}, err
@@ -544,8 +557,17 @@ func (s *Server) confirmNativeAIRun(ctx context.Context, r *Request) (Result, er
 		return Result{}, apiError(409, "CONCURRENCY_CONFLICT", "Plan hash mismatch")
 	}
 	expiry, err := asTime(plan["expiresAt"])
-	if err != nil || !expiry.After(time.Now()) {
-		return Result{}, apiError(409, "CONCURRENCY_CONFLICT", "Plan expired")
+	if err != nil {
+		return Result{}, apiError(409, "CONCURRENCY_CONFLICT", "Persisted confirmation expiry is invalid")
+	}
+	if !expiry.After(time.Now()) {
+		if err = failExpiredNativeConfirmation(ctx, tx, r.Params["id"], max(int64(1), integer(task["attempt"])), text(task["kind"])); err != nil {
+			return Result{}, err
+		}
+		if err = tx.Commit(ctx); err != nil {
+			return Result{}, err
+		}
+		return Result{}, apiError(409, "CONFIRMATION_EXPIRED", "Plan expired; the draft was retained without executing it")
 	}
 	selected := []Object{}
 	for _, candidate := range actions {
@@ -582,13 +604,14 @@ func (s *Server) confirmNativeAIRun(ctx context.Context, r *Request) (Result, er
 	if err != nil {
 		return Result{}, err
 	}
+	resultSummary := nativeFeedingSummary(outcome.Entity, "已记录")
 	for _, event := range []struct {
 		kind    string
 		payload Object
 	}{
 		{"tool_started", Object{"actionId": actionID}},
 		{"tool_succeeded", Object{"actionId": actionID, "result": careDTO(careSpecs[0], outcome.Entity)}},
-		{"run_succeeded", Object{"actionIds": ids}},
+		{"run_succeeded", Object{"actionIds": ids, "resultSummary": resultSummary}},
 	} {
 		event.payload["attempt"] = max(int64(1), integer(task["attempt"]))
 		if err = appendNativeRunEvent(ctx, tx, r.Params["id"], event.kind, event.payload); err != nil {
@@ -597,12 +620,17 @@ func (s *Server) confirmNativeAIRun(ctx context.Context, r *Request) (Result, er
 	}
 	lease := nativeTaskLease{ID: r.Params["id"]}
 	result := Object{"confirmationHash": requestDigest, "appliedActionCount": 1, "actionIds": ids, "feedingId": outcome.Entity["id"],
-		"llm": sanitizeModelInfo(obj(task["result_ref"])["llm"]), "asr": sanitizeModelInfo(obj(task["result_ref"])["asr"])}
+		"resultSummary": resultSummary, "llm": sanitizeModelInfo(obj(task["result_ref"])["llm"]), "asr": sanitizeModelInfo(obj(task["result_ref"])["asr"])}
 	if err = terminalNativeTask(ctx, tx, lease, "succeeded", result); err != nil {
 		return Result{}, err
 	}
-	if _, err = tx.Exec(ctx, `UPDATE ai_runs SET proposed_plan=NULL,result_summary=$2,finished_at=NOW(),updated_at=NOW() WHERE id=$1`, r.Params["id"], "已执行："+text(action["summary"])); err != nil {
+	if _, err = tx.Exec(ctx, `UPDATE ai_runs SET proposed_plan=NULL,result_summary=$2,finished_at=NOW(),updated_at=NOW() WHERE id=$1`, r.Params["id"], resultSummary); err != nil {
 		return Result{}, err
+	}
+	if text(task["kind"]) == "voice_transcription" {
+		if err = updateNativeVoiceLogReply(ctx, tx, r.Params["id"], resultSummary, true); err != nil {
+			return Result{}, err
+		}
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return Result{}, err

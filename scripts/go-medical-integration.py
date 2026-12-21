@@ -101,7 +101,7 @@ class MedicalScenario(DOMAIN.Scenario):
         assert last_page['data'][0]['id'] == rid and last_page['page']['nextCursor'] is None
         self.call('DELETE', alias + '/' + rid + '?baseVersion=2', 200, token=owner, observe='medical delete through alias')
         self.call('GET', path + '/' + rid, 404, token=owner, observe='medical deleted read denied')
-        assert self.owned.sql(f"SELECT version FROM medical_reports WHERE id='{rid}';").strip() == '2'
+        assert self.owned.sql(f"SELECT version FROM medical_reports WHERE id='{rid}';").strip() == ('3' if runtime == 'go' else '2')
         assert self.owned.sql(f"SELECT version FROM timeline_entries WHERE entity_type='medical' AND entity_id='{rid}';").strip() == '3'
         persisted = self.call('GET', path, 200, token=owner)
         self.base = restart()
@@ -110,7 +110,8 @@ class MedicalScenario(DOMAIN.Scenario):
             assert TOOLS.expect(interop_base, 'GET', path, 200, token=owner) == persisted
             update = TOOLS.expect(interop_base, 'PATCH', path + '/' + gid, 200, {'baseVersion': '1', 'notes': 'test interop'}, owner)
             assert self.call('GET', path + '/' + gid, 200, token=owner) == update
-        assert self.owned.sql(f"SELECT COUNT(*) FROM family_changes WHERE family_id='{fid}';").strip() == '0'
+        expected = ['medical', 'medical', 'growth', 'medical', 'medical'] if runtime == 'go' else (['medical'] if interop_base else [])
+        assert self.owned.sql(f"SELECT entity_type FROM family_changes WHERE family_id='{fid}' ORDER BY cursor;").splitlines() == expected
         if runtime == 'go':
             self.owned.sql(f"UPDATE baby_members SET role='viewer' WHERE baby_id='{bid}' AND user_id='{uid}';")
             snapshot = self.durable_state(fid)

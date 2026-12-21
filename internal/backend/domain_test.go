@@ -65,6 +65,11 @@ func TestDomainResponseContracts(t *testing.T) {
 			entity[f.Wire] = nil
 		}
 		switch d.Kind {
+		case "medication":
+			entity["medicineName"] = "test_medicine"
+			entity["doseAmount"] = 1.25
+			entity["doseUnit"] = "mL"
+			entity["administeredAt"] = testTime
 		case "feeding":
 			entity["feedingType"] = "formula"
 			entity["occurredAt"] = testTime
@@ -239,15 +244,18 @@ func TestReferenceRequestValidationSemantics(t *testing.T) {
 }
 
 func TestLegacyDeleteVersionDefaults(t *testing.T) {
-	for _, d := range careSpecs[1:] {
+	for _, d := range careSpecs {
+		if d.Kind == "feeding" || d.Kind == "medication" {
+			if _, err := careBaseVersion(d, "delete", ""); err == nil {
+				t.Fatalf("%s must require an explicit version", d.Kind)
+			}
+			continue
+		}
 		for raw, want := range map[string]int64{"": 1, "01": 1, "0": 0, "  +2x": 2} {
 			got, err := careBaseVersion(d, "delete", raw)
 			if err != nil || got != want {
 				t.Fatalf("%s %q: got %d, %v", d.Kind, raw, got, err)
 			}
 		}
-	}
-	if _, err := careBaseVersion(careSpecs[0], "delete", ""); err == nil {
-		t.Fatal("feeding must require an explicit version")
 	}
 }

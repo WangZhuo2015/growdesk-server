@@ -23,6 +23,8 @@ type syncCursor struct {
 	HighWater string `json:"highWater"`
 	Mode string `json:"mode"`
 	SchemaVersion int `json:"schemaVersion"`
+	UserID string `json:"userId,omitempty"`
+	PermissionVersion int64 `json:"permissionVersion,omitempty"`
 }
 
 func signSyncCursor(value syncCursor,secret string)(string,error){
@@ -93,24 +95,37 @@ func (s *Server) changeFeed(ctx context.Context,r *Request,scope,id string)(Resu
 		if err!=nil { return Result{},err }
 		position,high:=int64(0),integer(state["cursor"])
 		epoch:=text(state["epoch"])
+		var userID string
+		var permissionVersion int64
+		if scope == "family" {
+			userID, permissionVersion = r.Principal.UserID, integer(state["permission_version"])
+		}
 		if raw:=r.HTTP.URL.Query().Get("cursor");raw!=""&&raw!="0" {
 			decoded,err:=verifySyncCursor(raw,key,scope,id); if err!=nil { return Result{},err }
 			if decoded.Epoch!=epoch { return Result{},apiError(410,"SYNC_RESET_REQUIRED","Sync epoch changed; reload a full snapshot") }
+			if scope == "family" && (decoded.UserID != userID || decoded.PermissionVersion != permissionVersion) {
+				return Result{}, apiError(410, "SYNC_RESET_REQUIRED", "Family permissions changed; reload a full snapshot")
+			}
 			position,_=syncPosition(decoded.Position)
 			if decoded.Mode=="page" { high,_=syncPosition(decoded.HighWater) }
 			if high>integer(state["cursor"]) || position>high { return Result{},apiError(410,"SYNC_RESET_REQUIRED","Sync cursor is beyond retained state") }
 		}
 		limit:=pageLimit(r)
-		query:=`SELECT to_jsonb(c)||jsonb_build_object('__visible',true) FROM user_changes c WHERE user_id=$1 AND cursor>$2 AND cursor<=$3 ORDER BY cursor ASC LIMIT $4`
+		query:=`SELECT to_jsonb(c) FROM user_changes c WHERE user_id=$1 AND cursor>$2 AND cursor<=$3 ORDER BY cursor ASC LIMIT $4`
 		args:=[]any{id,position,high,limit+1}
 		if scope=="family" {
-			query=`SELECT to_jsonb(c)||jsonb_build_object('__visible',
-				CASE WHEN COALESCE(c.payload->>'babyId','')='' THEN true ELSE EXISTS(
+			// Only known family-wide projections may omit babyId. Apply the ACL
+			// before pagination so hidden records cannot consume a page.
+			query=`SELECT to_jsonb(c) FROM family_changes c
+				WHERE c.family_id=$1 AND c.cursor>$2 AND c.cursor<=$3
+				AND ((c.payload->>'babyId' IS NULL AND c.entity_type IN
+					('family','family_member','book_status','food_status','food_item','formula_product','supplement_product'))
+				OR EXISTS(
 					SELECT 1 FROM baby_members bm JOIN babies b ON b.id=bm.baby_id AND b.family_id=bm.family_id
 					WHERE bm.user_id=$5 AND bm.family_id=$1 AND bm.baby_id=c.payload->>'babyId'
 					AND bm.status='active' AND bm.deleted_at IS NULL AND b.deleted_at IS NULL
-					AND bm.role IN ('admin','member','viewer')) END)
-				FROM family_changes c WHERE family_id=$1 AND cursor>$2 AND cursor<=$3 ORDER BY cursor ASC LIMIT $4`
+					AND bm.role IN ('admin','member','viewer')))
+				ORDER BY c.cursor ASC LIMIT $4`
 			args=append(args,r.Principal.UserID)
 		}
 		rows,err:=many(ctx,q,query,args...); if err!=nil { return Result{},err }
@@ -120,12 +135,15 @@ func (s *Server) changeFeed(ctx context.Context,r *Request,scope,id string)(Resu
 		if len(rows)>0 && hasMore && integer(rows[len(rows)-1]["cursor"])<high { next,mode=integer(rows[len(rows)-1]["cursor"]),"page" }
 		changes:=make([]Object,0,len(rows))
 		for _,row:=range rows {
-			if !boolean(row["__visible"]) { continue }
 			op:="upsert"; if text(row["op"])=="delete" { op="delete" }
 			payload:=obj(row["payload"]); if payload==nil { payload=Object{} }
-			changes=append(changes,Object{"cursor":text(row["cursor"]),"entityType":row["entity_type"],"entityId":row["entity_id"],"version":text(row["version"]),"operation":op,"payload":payload})
+			version:=text(row["version"])
+			if scope=="family" && row["entity_type"]=="food_plan" && integer(payload["version"])>integer(row["version"]) {
+				version=text(payload["version"])
+			}
+			changes=append(changes,Object{"cursor":text(row["cursor"]),"entityType":row["entity_type"],"entityId":row["entity_id"],"version":version,"operation":op,"payload":payload})
 		}
-		token,err:=signSyncCursor(syncCursor{Scope:scope,ScopeID:id,Epoch:epoch,Position:strconv.FormatInt(next,10),HighWater:strconv.FormatInt(high,10),Mode:mode,SchemaVersion:1},key)
+		token,err:=signSyncCursor(syncCursor{Scope:scope,ScopeID:id,Epoch:epoch,Position:strconv.FormatInt(next,10),HighWater:strconv.FormatInt(high,10),Mode:mode,SchemaVersion:1,UserID:userID,PermissionVersion:permissionVersion},key)
 		if err!=nil { return Result{},err }
 		return Result{Status:200,Body:Object{"scope":scope,"epoch":epoch,"changes":changes,"nextCursor":token,"highWater":strconv.FormatInt(high,10),"hasMore":hasMore}},nil
 	})

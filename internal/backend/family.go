@@ -265,7 +265,7 @@ func (s *Server) listFamilyMembers(ctx context.Context, r *Request) (Result, err
 }
 
 func activeFamilyMember(ctx context.Context, q Querier, familyID, userID string) (Object, error) {
-	row, err := one(ctx, q, `SELECT to_jsonb(m) FROM family_members m JOIN users u ON u.id=m.user_id AND u.deleted_at IS NULL
+	row, err := one(ctx, q, `SELECT to_jsonb(m) || jsonb_build_object('username',u.username) FROM family_members m JOIN users u ON u.id=m.user_id AND u.deleted_at IS NULL
         WHERE m.family_id=$1 AND m.user_id=$2 AND m.status='active' AND m.deleted_at IS NULL`, familyID, userID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, apiError(404, "MEMBER_NOT_FOUND", "Target family member not found")
@@ -295,6 +295,9 @@ func (s *Server) updateFamilyMember(ctx context.Context, r *Request) (Result, er
 		if err != nil {
 			return nil, err
 		}
+		if err = protectSystemMembership(r.Principal.UserID, targetID, text(target["username"])); err != nil {
+			return nil, err
+		}
 		if text(target["role"]) == "admin" && text(r.Body["role"]) != "admin" {
 			if err = protectFamilyAdmin(ctx, tx, familyID, targetID); err != nil {
 				return nil, err
@@ -315,6 +318,9 @@ func (s *Server) removeFamilyMember(ctx context.Context, r *Request) (Result, er
 		}
 		target, err := activeFamilyMember(ctx, tx, familyID, targetID)
 		if err != nil {
+			return nil, err
+		}
+		if err = protectSystemMembership(r.Principal.UserID, targetID, text(target["username"])); err != nil {
 			return nil, err
 		}
 		if text(target["role"]) == "admin" {

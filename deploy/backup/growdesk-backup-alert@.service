@@ -1,0 +1,6 @@
+[Unit]
+Description=GrowDesk backup failure alert for %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/growdesk-backup-alert %i

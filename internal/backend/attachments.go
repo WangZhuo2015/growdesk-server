@@ -45,6 +45,9 @@ func authorizeAttachment(ctx context.Context, q Querier, userID string, row Obje
 			return apiError(403, "BABY_SCOPE_MISMATCH", "Attachment scope is inconsistent")
 		}
 	}
+	if text(row["purpose"]) == "ai_input" && text(row["uploader_id"]) != userID {
+		return apiError(403, "ATTACHMENT_ACCESS_DENIED", "AI input belongs to another user")
+	}
 	if uploaderOnly && text(row["uploader_id"]) != userID {
 		return apiError(403, "FAMILY_ACCESS_DENIED", "Only the uploader can complete this upload")
 	}

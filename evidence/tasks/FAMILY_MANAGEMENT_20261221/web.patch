@@ -1,0 +1,2077 @@
+--- a/stores/slices/auth.ts
++++ b/stores/slices/auth.ts
+@@ -4,6 +4,7 @@
+ import { request, isAuthError } from "./helpers";
+ 
+ const SELECTED_BABY_KEY = "baby-panel:selected-baby:";
++const SELECTED_FAMILY_KEY = "baby-panel:selected-family:";
+ type IdentityPayload = {
+   user?: User | null;
+   family?: Family | null;
+@@ -19,13 +20,20 @@
+   babies: Baby[];
+   selectedBabyId: string | null;
+   familyMembers: FamilyMember[];
++  familyManagementSupported: boolean;
+   babyMembers: BabyMember[];
+   babyMembersSupported: boolean;
+   authLoading: boolean;
+-  fetchUser: () => Promise<User | null>;
++  fetchUser: (force?: boolean) => Promise<User | null>;
+   login: (data: { username: string; password: string }) => Promise<void>;
+   register: (data: { username: string; password: string; displayName?: string; inviteCode?: string; relation?: string }) => Promise<void>;
+   logout: () => Promise<void>;
++  selectFamily: (familyId: string) => Promise<void>;
++  createFamily: (name: string) => Promise<void>;
++  renameFamily: (name: string) => Promise<void>;
++  updateFamilyMember: (userId: string, role: "admin" | "member") => Promise<void>;
++  removeFamilyMember: (userId: string) => Promise<void>;
++  leaveFamily: () => Promise<void>;
+   joinFamily: (inviteCode: string, relation?: string) => Promise<{ message?: string }>;
+   fetchFamilyMembers: () => Promise<void>;
+   fetchBabyMembers: (babyId: string) => Promise<void>;
+@@ -85,18 +93,20 @@
+   };
+ }
+ 
+-function readSelectedBaby(userId: string): string | null {
++function readSelection(key: string, userId: string): string | null {
+   if (typeof window === "undefined") return null;
+   try {
+-    const value = localStorage.getItem(SELECTED_BABY_KEY + userId);
++    const value = localStorage.getItem(key + userId);
+     return value && /^[A-Za-z0-9_-]{1,128}$/.test(value) ? value : null;
+   } catch {
+     return null;
+   }
+ }
+-export function persistSelectedBaby(userId: string | undefined, babyId: string | null): void {
++export function persistSelection(userId: string | undefined, familyId: string | null, babyId: string | null): void {
+   if (typeof window === "undefined" || !userId) return;
+   try {
++    if (familyId) localStorage.setItem(SELECTED_FAMILY_KEY + userId, familyId);
++    else localStorage.removeItem(SELECTED_FAMILY_KEY + userId);
+     if (babyId) localStorage.setItem(SELECTED_BABY_KEY + userId, babyId);
+     else localStorage.removeItem(SELECTED_BABY_KEY + userId);
+   } catch {}
+@@ -141,11 +151,6 @@
+       ? [data.family]
+       : [];
+   const families = rawFamilies.map(mapFamily).filter((family): family is Family => Boolean(family));
+-  const familyBabyMap = new Map<string, Baby[]>();
+-  for (const family of families) {
+-    familyBabyMap.set(family.id, family.babies ?? []);
+-  }
+-
+   const seen = new Set<string>();
+   const babies: Baby[] = [];
+   const addBaby = (value: unknown, fallbackFamilyId?: string) => {
+@@ -165,25 +170,18 @@
+     ...family,
+     babies: babies.filter(baby => baby.familyId === family.id),
+   }));
+-  const authorizedIds = new Set(babies.map(baby => baby.id));
+-  const stored = data.user?.id ? readSelectedBaby(data.user.id) : null;
+-  const preferredFamilyBabies = preferredFamilyId
+-    ? babies.filter(baby => baby.familyId === preferredFamilyId)
+-    : [];
+-  const selectedBaby = preferredFamilyId
+-    ? preferredFamilyBabies[0] ?? null
+-    : (stored && authorizedIds.has(stored)
+-      ? babies.find(baby => baby.id === stored) ?? null
+-      : (data.baby?.id && authorizedIds.has(data.baby.id)
+-        ? babies.find(baby => baby.id === data.baby!.id) ?? null
+-        : null));
+-  const selectedFamily = preferredFamilyId
+-    ? familiesWithBabies.find(family => family.id === preferredFamilyId) ?? null
+-    : (selectedBaby?.familyId
+-      ? familiesWithBabies.find(family => family.id === selectedBaby.familyId) ?? null
+-      : (typeof data.family?.id === "string"
+-        ? familiesWithBabies.find(family => family.id === data.family!.id) ?? null
+-        : familiesWithBabies.find(family => family.babies?.length) ?? familiesWithBabies[0] ?? null));
++  // Persisted ids only choose among the families and babies returned by the session.
++  const storedFamily = data.user?.id ? readSelection(SELECTED_FAMILY_KEY, data.user.id) : null;
++  const storedBaby = data.user?.id ? readSelection(SELECTED_BABY_KEY, data.user.id) : null;
++  const preferred = familiesWithBabies.find(item => item.id === (preferredFamilyId ?? storedFamily));
++  const candidate = babies.find(item => item.id === storedBaby) ?? babies.find(item => item.id === data.baby?.id);
++  const selectedFamily = preferred
++    ?? familiesWithBabies.find(item => item.id === candidate?.familyId)
++    ?? familiesWithBabies.find(item => item.id === data.family?.id)
++    ?? familiesWithBabies[0] ?? null;
++  const selectedBaby = preferred
++    ? preferred.babies.find(item => item.id === candidate?.id) ?? preferred.babies[0] ?? null
++    : candidate ?? selectedFamily?.babies[0] ?? null;
+ 
+   return {
+     user: data.user ?? null,
+@@ -207,6 +205,7 @@
+   }
+   set({
+     user: next.user,
++    familyManagementSupported: !!next.user && Array.isArray(data.families),
+     authLoading: false,
+     family: next.family,
+     families: next.families,
+@@ -217,7 +216,9 @@
+     babyMembers: userChanged || babyChanged || familyChanged ? [] : current.babyMembers,
+     babyMembersSupported: userChanged || babyChanged || familyChanged ? false : current.babyMembersSupported,
+   });
+-  persistSelectedBaby(next.user?.id, next.selectedBabyId);
++  // Legacy login hydrates only one family. Wait for the complete list before
++  // replacing a saved choice for another family.
++  if (Array.isArray(data.families)) persistSelection(next.user?.id, next.family?.id ?? null, next.selectedBabyId);
+ }
+ 
+ function identityRequest(data: unknown): IdentityPayload {
+@@ -228,6 +229,50 @@
+   // A pending /me must not supersede a later login, logout or explicit selection.
+   let generation = 0;
+   let selection = 0;
++  let membersRead = 0;
++  let babyMembersRead = 0;
++
++  function currentFamilyId(): string {
++    const familyId = get().family?.id;
++    if (!get().user?.id || !familyId) throw new Error("请先选择家庭");
++    return familyId;
++  }
++
++  async function changeMember(userId: string, role: "admin" | "member" | null) {
++    if (!userId || (role !== null && role !== "admin" && role !== "member")) throw new Error("家庭成员或角色无效");
++    const familyId = currentFamilyId();
++    const actor = get().user.id;
++    const started = generation;
++    const result = await request<{ success: boolean }>("/api/family/members", {
++      method: role ? "PATCH" : "DELETE",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify({ familyId, userId, role: role ?? undefined }),
++    });
++    if (!result.success) throw new Error("未能更新家庭成员");
++    if (actor !== get().user?.id) return;
++    if (started !== generation && (role || userId !== actor)) return;
++    generation++;
++    invalidateCache("user");
++    if (!role && userId === actor) {
++      const families = get().families.filter((item: Family) => item.id !== familyId);
++      const remaining = families.find((item: Family) => item.id === get().family?.id) ?? families[0];
++      applyIdentity(set, get, { user: get().user, families }, remaining?.id);
++      return;
++    }
++    if (get().family?.id !== familyId) return;
++    const members = get().familyMembers as FamilyMember[];
++    set({
++      familyMembers: role
++        ? members.map(item => item.userId === userId ? { ...item, role } : item)
++        : members.filter(item => item.userId !== userId),
++    });
++    if (!role) {
++      babyMembersRead++;
++      set({ babyMembers: get().babyMembers.filter((item: BabyMember) => item.userId !== userId) });
++    }
++    await get().fetchFamilyMembers();
++  }
++
+   return {
+   user: null,
+   family: null,
+@@ -235,11 +280,13 @@
+   babies: [],
+   selectedBabyId: null,
+   familyMembers: [],
++  familyManagementSupported: false,
+   babyMembers: [],
+   babyMembersSupported: false,
+   authLoading: true,
+ 
+-  fetchUser: async () => {
++  fetchUser: async (force = false) => {
++    if (force) invalidateCache("user");
+     if (isFresh("user")) {
+       set({ authLoading: false });
+       return get().user;
+@@ -247,10 +294,10 @@
+     const started = generation;
+     const user = get().user;
+     const stale = () => started !== generation || get().user !== user;
+-    return dedup(`user:${started}`, async () => {
++    return dedup(`user:${started}`, async (current) => {
+       try {
+         const res = await fetch("/api/auth/me", { headers: GROWDESK_EXTENDED_REPRESENTATION_HEADERS });
+-        if (stale()) return;
++        if (!current() || stale()) return;
+         if (!res.ok) {
+           if (res.status >= 500) {
+             // A backend outage is not evidence that the existing session expired.
+@@ -263,12 +310,15 @@
+           return;
+         }
+         const data = await res.json();
+-        if (stale()) return;
+-        applyIdentity(set, get, identityRequest(data));
++        if (!current() || stale()) return;
++        const identity = identityRequest(data);
++        const activeFamily = get().familyManagementSupported && identity.user?.id === user?.id
++          ? get().family?.id : undefined;
++        applyIdentity(set, get, identity, activeFamily);
+         set({ authLoading: false });
+         markFetched("user");
+       } catch {
+-        if (stale()) return;
++        if (!current() || stale()) return;
+         // A snapshot is safe only when it belongs to the user already in memory and is within TTL (7 days).
+         // On a cold start or when offline, never restore unverified or other accounts' data.
+         const currentUser = get().user;
+@@ -285,7 +335,7 @@
+                   user: snap.user,
+                   family: snap.family,
+                   baby: snap.baby,
+-                  families: snap.family ? [snap.family] : [],
++                  families: get().familyManagementSupported ? get().families : undefined,
+                   babies: snap.baby ? [snap.baby] : [],
+                 });
+                 restored = true;
+@@ -332,7 +382,7 @@
+     generation++;
+     invalidateCache();
+     const userId = get().user?.id;
+-    persistSelectedBaby(userId, null);
++    persistSelection(userId, null, null);
+     clearScopedData(set);
+     set({
+       user: null,
+@@ -341,6 +391,7 @@
+       babies: [],
+       selectedBabyId: null,
+       familyMembers: [],
++      familyManagementSupported: false,
+       authLoading: false,
+     });
+     if (userId) {
+@@ -349,7 +400,62 @@
+     try { localStorage.removeItem("baby-panel-snapshot-v1"); } catch {}
+   },
+ 
++  selectFamily: async (familyId) => {
++    if (!familyId || !get().families.some((item: Family) => item.id === familyId)) throw new Error("请选择已加入的家庭");
++    const userId = get().user?.id;
++    const started = generation;
++    const attempt = ++selection;
++    const data = await request<IdentityPayload>("/api/auth/me", { headers: GROWDESK_EXTENDED_REPRESENTATION_HEADERS });
++    if (started !== generation || attempt !== selection || userId !== get().user?.id) return;
++    if (!userId || data.user?.id !== userId || !Array.isArray(data.families)) throw new Error("请重新登录后再试");
++    generation++;
++    applyIdentity(set, get, data, familyId);
++    if (get().family?.id !== familyId) throw new Error("已无法访问该家庭，家庭列表已更新");
++  },
++
++  createFamily: async (name) => {
++    const userId = get().user?.id;
++    const started = generation;
++    if (!userId) throw new Error("请先登录");
++    if (!name.trim()) throw new Error("请输入家庭名称");
++    const data = await request<{ family: Family }>("/api/family", {
++      method: "POST",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify({ name: name.trim() }),
++    });
++    if (started !== generation || userId !== get().user?.id) return;
++    const family = mapFamily(data.family);
++    if (!family?.id) throw new Error("家庭创建响应无效");
++    generation++;
++    const others = get().families.filter((item: Family) => item.id !== family.id);
++    applyIdentity(set, get, { user: get().user, families: [...others, family], babies: get().babies }, family.id);
++  },
++
++  renameFamily: async (name) => {
++    const familyId = currentFamilyId();
++    const started = generation;
++    const userId = get().user.id;
++    if (!name.trim()) throw new Error("请输入家庭名称");
++    const data = await request<{ family: Family }>("/api/family", {
++      method: "PATCH",
++      headers: { "Content-Type": "application/json" },
++      body: JSON.stringify({ familyId, name: name.trim() }),
++    });
++    if (started !== generation || userId !== get().user?.id || familyId !== get().family?.id) return;
++    const updated = mapFamily(data.family);
++    if (updated?.id !== familyId) throw new Error("家庭名称响应无效");
++    generation++;
++    invalidateCache("user");
++    const family = { ...get().family, name: updated.name, updatedAt: updated.updatedAt };
++    set({ family, families: get().families.map((item: Family) => item.id === familyId ? family : item) });
++  },
++
++  updateFamilyMember: (userId, role) => changeMember(userId, role),
++  removeFamilyMember: (userId) => changeMember(userId, null),
++  leaveFamily: () => changeMember(get().user?.id, null),
++
+   joinFamily: async (inviteCode: string, relation?: string) => {
++    const started = generation;
+     const userId = get().user?.id;
+     const data = await request<IdentityPayload & { message?: string }>("/api/family/join", {
+       method: "POST",
+@@ -358,7 +464,7 @@
+     });
+     // Joining changes membership, not the authenticated account. The join
+     // response intentionally contains no user field.
+-    if (get().user?.id !== userId) return {};
++    if (started !== generation || get().user?.id !== userId) return {};
+     generation++;
+     applyIdentity(set, get, { ...identityRequest(data), user: get().user }, data.family?.id);
+     await get().fetchFamilyMembers();
+@@ -366,6 +472,8 @@
+   },
+ 
+   fetchFamilyMembers: async () => {
++    const attempt = ++membersRead;
++    const started = generation;
+     const familyId = get().family?.id;
+     const userId = get().user?.id;
+     if (!familyId) {
+@@ -378,18 +486,27 @@
+         { headers: GROWDESK_EXTENDED_REPRESENTATION_HEADERS },
+       );
+       const returnedFamily = mapFamily(data.family);
+-      if (get().user?.id !== userId || get().family?.id !== familyId ||
++      if (attempt !== membersRead || started !== generation || get().user?.id !== userId || get().family?.id !== familyId ||
+         (returnedFamily && returnedFamily.id !== familyId)) return;
++      const family = returnedFamily ? {
++        ...get().family,
++        name: returnedFamily.name,
++        inviteCode: returnedFamily.inviteCode ?? get().family.inviteCode,
++      } : get().family;
+       set({
+-        family: returnedFamily ? { ...get().family, ...returnedFamily, babies: get().families.find((f: Family) => f.id === returnedFamily.id)?.babies } : get().family,
++        family,
++        families: get().families.map((item: Family) => item.id === familyId ? family : item),
+         familyMembers: Array.isArray(data.members) ? data.members : [],
+       });
+     } catch (e) {
++      if (attempt !== membersRead || started !== generation || get().user?.id !== userId || get().family?.id !== familyId) return;
++      set({ familyMembers: [] });
+       if (!isAuthError(e)) console.error("Failed to fetch family members:", e);
+     }
+   },
+ 
+   fetchBabyMembers: async (babyId: string) => {
++    const attempt = ++babyMembersRead;
+     const selectedAtStart = get().selectedBabyId;
+     const userAtStart = get().user?.id;
+     const requestedBabyId = typeof babyId === "string" ? babyId.trim() : "";
+@@ -401,7 +518,7 @@
+       );
+       // A slow response from a previous baby must never repopulate the current
+       // baby’s permission panel.
+-      if (get().user?.id !== userAtStart || get().selectedBabyId !== selectedAtStart) return;
++      if (attempt !== babyMembersRead || get().user?.id !== userAtStart || get().selectedBabyId !== selectedAtStart) return;
+       if (requestedBabyId && get().selectedBabyId !== requestedBabyId) return;
+       if (requestedBabyId && data.babyId && data.babyId !== requestedBabyId) {
+         throw new Error("宝宝成员响应无效");
+@@ -412,7 +529,7 @@
+       });
+     } catch (e) {
+       if (!isAuthError(e)) console.error("Failed to fetch baby members:", e);
+-      if (!requestedBabyId || get().selectedBabyId === requestedBabyId) {
++      if (attempt === babyMembersRead && get().user?.id === userAtStart && (!requestedBabyId || get().selectedBabyId === requestedBabyId)) {
+         set({ babyMembers: [], babyMembersSupported: false });
+       }
+     }
+@@ -465,18 +582,20 @@
+       family: family ?? null,
+       familyMembers: family?.id !== previousFamilyId ? [] : get().familyMembers,
+     });
+-    persistSelectedBaby(get().user?.id, selected.id);
++    persistSelection(userId, family?.id ?? null, selected.id);
+     if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("baby:selected", { detail: { babyId: selected.id } }));
+   },
+ 
+   createFamilyInvite: async (expiresInDays = 7) => {
+-    const familyId = get().family?.id;
+-    if (!familyId) throw new Error("请先选择家庭");
++    const familyId = currentFamilyId();
++    const started = generation;
++    const userId = get().user.id;
+     const data = await request<{ familyId: string; inviteCode: string; expiresAt: string }>("/api/family/invite", {
+       method: "POST",
+       headers: { "Content-Type": "application/json" },
+       body: JSON.stringify({ familyId, expiresInDays }),
+     });
++    if (started !== generation || userId !== get().user?.id || familyId !== get().family?.id || data.familyId !== familyId) throw new Error("家庭已切换，请重新生成邀请码");
+     if (!data.inviteCode || !data.expiresAt) throw new Error("邀请码响应无效");
+     const family = get().family?.id === familyId ? { ...get().family, inviteCode: data.inviteCode, inviteExpiresAt: data.expiresAt } : get().family;
+     const families = get().families.map((item: Family) => item.id === familyId ? { ...item, inviteCode: data.inviteCode, inviteExpiresAt: data.expiresAt } : item);
+--- a/stores/slices/records.ts
++++ b/stores/slices/records.ts
+@@ -1,12 +1,12 @@
+ "use client";
+-import { persistSelectedBaby } from "./auth";
++import { clearScopedData, persistSelection } from "./auth";
+ import { selectView } from "./helpers";
+ import { QueuedRecordError, enqueueOutbox, isRetryableSubmitError } from "@/lib/outbox";
+ import { _fetchedAt, isFresh, markFetched, invalidateCache, dedup, toQuery, GROWDESK_EXTENDED_REPRESENTATION_HEADERS } from "./helpers";
+ import { request, isAuthError } from "./helpers";
+ import { getLocalDateStr } from "@/lib/date";
+ import { recordWriteContext } from "@/lib/growdesk/record-write-context";
+-import type { Baby, FeedingRecord, SleepRecord, DiaperRecord, FoodLogRecord, DailySummary, TimelineEntry, AiDailySummaryResult } from "@/types";
++import type { Baby, Family, FeedingRecord, SleepRecord, DiaperRecord, FoodLogRecord, DailySummary, TimelineEntry, AiDailySummaryResult } from "@/types";
+ 
+ export interface RecordsSlice {
+   baby: Baby | null;
+@@ -105,6 +105,8 @@
+     const selectedId = get().selectedBabyId || get().baby?.id;
+     const userId = get().user?.id;
+     const familyId = get().family?.id;
++    // The unscoped endpoint can default to another household's first baby.
++    if ((familyId || get().familyManagementSupported) && !selectedId) return;
+     const loadedId = get().baby?.id;
+     const selected = get().selectedBabyId;
+     const key = `baby:${userId}:${familyId}:${selectedId}`;
+@@ -137,9 +139,19 @@
+       if (existing && updated.id !== existing.id) throw new Error("宝宝资料与当前选择不匹配");
+       const targetFamilyId = data.familyId ?? familyId;
+       if (!updated?.id || (targetFamilyId && updated.familyId && updated.familyId !== targetFamilyId)) throw new Error("宝宝资料与家庭不匹配");
+-      const family = get().families?.find((item: { id: string }) => item.id === updated.familyId) ?? get().family;
+-      set({ baby: updated, selectedBabyId: updated.id, family });
+-      persistSelectedBaby(userId, updated.id);
++      const ownerId = updated.familyId ?? targetFamilyId;
++      const baby = { ...updated, familyId: ownerId };
++      const babies = [...(get().babies ?? []).filter((item: Baby) => item.id !== updated.id), baby];
++      const families = (get().families ?? []).map((item: Family) => item.id === ownerId
++        ? { ...item, babies: babies.filter(entry => entry.familyId === ownerId) } : item);
++      const family = families.find((item: Family) => item.id === ownerId) ?? get().family;
++      if (family?.id !== familyId || !existing) {
++        invalidateCache();
++        clearScopedData(set);
++      }
++      set({ baby, selectedBabyId: baby.id, family, babies, families,
++        familyMembers: family?.id !== familyId ? [] : get().familyMembers });
++      persistSelection(userId, family?.id ?? null, baby.id);
+       invalidateCache('baby');
+       invalidateCache('user');
+     } catch (e) {
+--- a/stores/useBabyStore.ts
++++ b/stores/useBabyStore.ts
+@@ -1,7 +1,7 @@
+ "use client";
+ 
+ import { create } from "zustand";
+-import { clearScopedData, createAuthSlice } from "./slices/auth";
++import { clearScopedData, createAuthSlice, type AuthSlice } from "./slices/auth";
+ import { createRecordsSlice } from "./slices/records";
+ import { createGrowthSlice } from "./slices/growth";
+ import { setOnUnauthorized as setHelperOnUnauthorized } from "./slices/helpers";
+@@ -9,10 +9,6 @@
+ export { invalidateCache } from "@/lib/fetch-cache";
+ export { isAuthError } from "./slices/helpers";
+ import type {
+-  User,
+-  Family,
+-  FamilyMember,
+-  BabyMember,
+   Baby,
+   FeedingRecord,
+   SleepRecord,
+@@ -39,16 +35,7 @@
+   AiDailySummaryResult,
+ } from "@/types";
+ 
+-interface BabyStore {
+-  user: User | null;
+-  family: Family | null;
+-  familyMembers: FamilyMember[];
+-  babyMembers: BabyMember[];
+-  babyMembersSupported: boolean;
+-  families: Family[];
+-  babies: Baby[];
+-  selectedBabyId: string | null;
+-  authLoading: boolean;
++interface BabyStore extends AuthSlice {
+   baby: Baby | null;
+   medicalReports: MedicalReport[];
+   feedingRecords: FeedingRecord[];
+@@ -82,17 +69,6 @@
+   aiTips: string[];
+   aiTipsModel: unknown;
+   aiError: string | null;
+-  fetchUser: () => Promise<User | null>;
+-  login: (data: { username: string; password: string }) => Promise<void>;
+-  register: (data: { username: string; password: string; displayName?: string; inviteCode?: string; relation?: string }) => Promise<void>;
+-  logout: () => Promise<void>;
+-  joinFamily: (inviteCode: string, relation?: string) => Promise<{ message?: string }>;
+-  fetchFamilyMembers: () => Promise<void>;
+-  fetchBabyMembers: (babyId: string) => Promise<void>;
+-  grantBabyMember: (babyId: string, userId: string, role?: BabyMember["role"]) => Promise<void>;
+-  revokeBabyMember: (babyId: string, userId: string) => Promise<void>;
+-  selectBaby: (babyId: string) => Promise<void>;
+-  createFamilyInvite: (expiresInDays?: number) => Promise<{ inviteCode: string; expiresAt: string }>;
+   fetchBaby: (force?: boolean) => Promise<void>;
+   saveBaby: (data: { nickname: string; birthDate: string; gender: string; familyId?: string; gestationalAge?: number; gestationalDays?: number; avatarUrl?: string | null }) => Promise<void>;
+   fetchFeedingRecords: (date?: string, force?: boolean) => Promise<void>;
+@@ -200,6 +176,6 @@
+   if (state.user) {
+     invalidateCache();
+     clearScopedData(useBabyStore.setState);
+-    useBabyStore.setState({ user: null, family: null, families: [], babies: [], selectedBabyId: null, familyMembers: [], babyMembers: [], babyMembersSupported: false, baby: null, authLoading: false } as any);
++    useBabyStore.setState({ user: null, family: null, families: [], familyManagementSupported: false, babies: [], selectedBabyId: null, familyMembers: [], babyMembers: [], babyMembersSupported: false, baby: null, authLoading: false } as any);
+   }
+ });
+--- /dev/null
++++ b/tests/unit/growdesk-family-store.test.ts
+@@ -0,0 +1,157 @@
++import { test } from "node:test";
++import assert from "node:assert/strict";
++import { createAuthSlice, type AuthSlice } from "../../stores/slices/auth";
++import { createRecordsSlice, type RecordsSlice } from "../../stores/slices/records";
++import { invalidateCache } from "../../stores/slices/helpers";
++
++function fixture() {
++  invalidateCache();
++  const prefix = `test_${crypto.randomUUID()}`;
++  const user = { id: prefix, username: prefix, displayName: prefix };
++  const first = { id: prefix + "_family_a", name: prefix + "_family_a" };
++  const empty = { id: prefix + "_family_b", name: prefix + "_family_b" };
++  const baby = { id: prefix + "_baby", nickname: prefix + "_baby", familyId: first.id, birthDate: "2026-01-02", gender: "female" };
++  const identity = { user, family: first, families: [first, empty], babies: [baby], baby };
++  const state = {} as AuthSlice & RecordsSlice;
++  const set = (update: Partial<typeof state>) => Object.assign(state, update);
++  Object.assign(state, createAuthSlice(set, () => state), createRecordsSlice(set, () => state));
++  return { state, user, first, empty, baby, identity };
++}
++
++test("an account with no families can create, rename, and invite into the selected family", async (t) => {
++  const { state, user, empty } = fixture();
++  const writes: unknown[] = [];
++  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
++    if (url === "/api/auth/me") return Response.json({ user, families: [] });
++    const body = JSON.parse(String(init.body));
++    writes.push([url, init.method, body]);
++    if (url === "/api/family/invite") return Response.json({ familyId: empty.id, inviteCode: "123456", expiresAt: "2026-12-31" });
++    return Response.json({ family: { ...empty, name: body.name } });
++  });
++  await state.fetchUser();
++  assert.equal(state.familyManagementSupported, true);
++  assert.equal(state.families.length, 0);
++  await state.createFamily("  " + empty.name + "  ");
++  assert.equal(state.family?.id, empty.id);
++  assert.equal(state.baby, null);
++  await state.renameFamily("test_updated");
++  assert.equal(state.family?.name, "test_updated");
++  assert.equal(state.families[0]?.name, "test_updated");
++  await state.createFamilyInvite(7);
++  assert.deepEqual(writes, [
++    ["/api/family", "POST", { name: empty.name }],
++    ["/api/family", "PATCH", { name: "test_updated", familyId: empty.id }],
++    ["/api/family/invite", "POST", { familyId: empty.id, expiresInDays: 7 }],
++  ]);
++});
++
++test("switch to an empty family survives refresh and discards a late member list and old records", async (t) => {
++  const { state, identity, empty, first, baby } = fixture();
++  const values = new Map<string, string>();
++  for (const [key, value] of Object.entries({
++    window: {},
++    localStorage: { getItem: (k: string) => values.get(k), setItem: (k: string, v: string) => values.set(k, v), removeItem: (k: string) => values.delete(k) },
++  })) {
++    const old = Object.getOwnPropertyDescriptor(globalThis, key);
++    Object.defineProperty(globalThis, key, { value, configurable: true });
++    t.after(() => { if (old) Object.defineProperty(globalThis, key, old); else Reflect.deleteProperty(globalThis, key); });
++  }
++  const late = Promise.withResolvers<Response>();
++  const requests: string[] = [];
++  t.mock.method(globalThis, "fetch", async (url: string) => {
++    requests.push(url);
++    if (url === "/api/auth/me") return Response.json(identity);
++    return late.promise;
++  });
++  await state.fetchUser();
++  assert.equal(state.selectedBabyId, baby.id);
++  state.timeline = [{} as never];
++  const pending = state.fetchFamilyMembers();
++  await state.selectFamily(empty.id);
++  late.resolve(Response.json({ family: first, members: [{ userId: identity.user.id }] }));
++  await pending;
++  const reloaded = fixture().state;
++  await reloaded.fetchUser(true);
++  assert.equal(reloaded.family?.id, empty.id);
++  assert.equal(reloaded.baby, null);
++  await state.fetchBaby(true);
++  assert.equal(state.family?.id, empty.id);
++  assert.equal(state.selectedBabyId, null);
++  assert.equal(state.baby, null);
++  assert.deepEqual(state.timeline, []);
++  assert.deepEqual(state.familyMembers, []);
++  assert.deepEqual(requests, ["/api/auth/me", "/api/family/members?familyId=" + first.id, "/api/auth/me", "/api/auth/me"]);
++  await state.selectFamily(first.id);
++  assert.equal(state.selectedBabyId, baby.id);
++});
++
++test("a rejected leave retains the selected family, a confirmed leave drops its babies and falls back", async (t) => {
++  const { state, user, identity, first, empty } = fixture();
++  let rejected = true;
++  const writes: unknown[] = [];
++  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
++    if (url === "/api/auth/me") return Response.json(identity);
++    writes.push([url, init.method, JSON.parse(String(init.body))]);
++    return rejected ? Response.json({ error: "test_denied" }, { status: 409 }) : Response.json({ success: true });
++  });
++  await state.fetchUser();
++  await assert.rejects(state.leaveFamily(), /test_denied/);
++  assert.equal(state.family?.id, first.id);
++  rejected = false;
++  await state.leaveFamily();
++  assert.equal(state.family?.id, empty.id);
++  assert.equal(state.baby, null);
++  assert.deepEqual(state.babies, []);
++  await state.leaveFamily();
++  assert.equal(state.family, null);
++  assert.equal(state.families.length, 0);
++  assert.deepEqual(writes, [first, first, empty].map(family => ["/api/family/members", "DELETE", { familyId: family.id, userId: user.id }]));
++});
++
++test("role changes and removals scope writes to the selected family and refresh members", async (t) => {
++  const { state, identity, first } = fixture();
++  const writes: unknown[] = [];
++  const userId = "test_target";
++  let members = [{ userId, role: "member" }];
++  t.mock.method(globalThis, "fetch", async (url: string, init: RequestInit) => {
++    if (url === "/api/auth/me") return Response.json(identity);
++    if (url === "/api/family/members?familyId=" + first.id) return Response.json({ family: first, members });
++    writes.push([url, init.method, JSON.parse(String(init.body))]);
++    members = init.method === "DELETE" ? [] : [{ userId, role: "admin" }];
++    return Response.json({ success: true });
++  });
++  await state.fetchUser();
++  await state.updateFamilyMember(userId, "admin");
++  assert.equal(state.familyMembers[0].role, "admin");
++  await state.removeFamilyMember(userId);
++  assert.deepEqual(state.familyMembers, []);
++  assert.deepEqual(writes, [
++    ["/api/family/members", "PATCH", { familyId: first.id, userId, role: "admin" }],
++    ["/api/family/members", "DELETE", { familyId: first.id, userId }],
++  ]);
++});
++
++test("saving the first baby in a different family retires the old family scope", async (t) => {
++  const { state, identity, empty, first, baby } = fixture();
++  const newBaby = { ...baby, id: baby.id + "_new", familyId: empty.id };
++  t.mock.method(globalThis, "fetch", async (url: string) => {
++    if (url === "/api/auth/me") return Response.json({ ...identity, baby: null, babies: [] });
++    return Response.json(newBaby);
++  });
++  await state.fetchUser();
++  assert.equal(state.family?.id, first.id);
++  state.familyMembers = [{} as never];
++  await state.saveBaby(newBaby);
++  assert.equal(state.selectedBabyId, newBaby.id);
++  assert.equal(state.family?.id, empty.id);
++  assert.equal(state.family?.babies?.[0]?.id, newBaby.id);
++  assert.deepEqual(state.familyMembers, []);
++});
++
++test("legacy single family identity does not expose management controls", async (t) => {
++  const { state, user, first } = fixture();
++  t.mock.method(globalThis, "fetch", async () => Response.json({ user, family: first }));
++  await state.fetchUser();
++  assert.equal(state.familyManagementSupported, false);
++  assert.equal(state.family?.id, first.id);
++});
+--- /dev/null
++++ b/app/api/family/route.ts
+@@ -0,0 +1,17 @@
++import { NextResponse } from "next/server";
++import { GROWDESK_CONFIG } from "@/lib/config";
++import { growdeskIdentityEndpoints } from "@/lib/growdesk/identity-endpoints";
++
++export async function POST(request: Request) {
++  if (!GROWDESK_CONFIG.enabled) {
++    return NextResponse.json({ error: "家庭管理功能未启用" }, { status: 404 });
++  }
++  return growdeskIdentityEndpoints.familySettings(request);
++}
++
++export async function PATCH(request: Request) {
++  if (!GROWDESK_CONFIG.enabled) {
++    return NextResponse.json({ error: "家庭管理功能未启用" }, { status: 404 });
++  }
++  return growdeskIdentityEndpoints.familySettings(request);
++}
+--- /dev/null
++++ b/app/family/FamilyControls.tsx
+@@ -0,0 +1,99 @@
++"use client";
++
++import { useEffect, useState } from "react";
++import { Check, Plus, UserPlus } from "lucide-react";
++import { CuteButton } from "@/components/ui/CuteButton";
++import { CuteCard } from "@/components/ui/CuteCard";
++import { CuteInput } from "@/components/ui/CuteInput";
++import { useBabyStore } from "@/stores/useBabyStore";
++
++export type RunFamilyAction = (action: () => Promise<unknown>, message: string) => Promise<boolean>;
++
++const labels = { create: "创建家庭", join: "加入家庭", rename: "修改名称" };
++type Mode = keyof typeof labels;
++
++export function FamilyControls({ admin, run }: { admin: boolean; run: RunFamilyAction }) {
++  const { family, families, createFamily, selectFamily, joinFamily, renameFamily, familyManagementSupported } = useBabyStore();
++  const [mode, setMode] = useState<Mode | null>(!familyManagementSupported ? "join" : family ? null : "create");
++  const [value, setValue] = useState("");
++
++  useEffect(() => {
++    if (window.location.hash === "#join") setMode("join");
++    if (window.location.hash === "#create" && familyManagementSupported) setMode("create");
++  }, [familyManagementSupported]);
++
++  function choose(next: Mode) {
++    setMode(next === mode && family ? null : next);
++    setValue(next === "rename" ? family?.name ?? "" : "");
++  }
++
++  async function submit(event: React.FormEvent) {
++    event.preventDefault();
++    const input = value.trim();
++    if (!mode || !input) return;
++    const success = mode === "join"
++      ? await run(() => joinFamily(input.toUpperCase()), "已加入家庭，已有宝宝需单独授权")
++      : mode === "rename"
++        ? await run(() => renameFamily(input), "家庭名称已更新")
++        : await run(() => createFamily(input), "已创建家庭，可以添加宝宝或邀请家人了");
++    if (success) {
++      setValue("");
++      setMode(null);
++      if (window.location.hash) window.history.replaceState(window.history.state, "", window.location.pathname);
++    }
++  }
++
++  return (
++    <CuteCard className="my-4 space-y-3">
++      {family ? (
++        <>
++          <div className="flex items-center justify-between gap-3">
++            <div className="min-w-0">
++              <p className="text-xs text-text-muted">当前家庭</p>
++              <h2 className="font-bold text-text-primary break-all">{family.name}</h2>
++            </div>
++            {admin && familyManagementSupported && (
++              <CuteButton size="sm" variant="ghost" aria-expanded={mode === "rename"} onClick={() => choose("rename")}>修改名称</CuteButton>
++            )}
++          </div>
++          {families.length > 1 && (
++            <div className="flex flex-wrap gap-2" role="group" aria-label="切换家庭">
++              {families.map(item => (
++                <button key={item.id} type="button" aria-pressed={item.id === family.id}
++                  className="inline-flex items-center gap-1 rounded-2xl px-3 py-2 text-sm text-text-secondary bg-primary-soft/50 aria-pressed:bg-primary aria-pressed:text-white"
++                  disabled={item.id === family.id}
++                  onClick={() => run(() => selectFamily(item.id), "已切换家庭")}>
++                  {item.id === family.id && <Check size={15} className="shrink-0" />}
++                  <span className="break-all">{item.name}</span>
++                </button>
++              ))}
++            </div>
++          )}
++        </>
++      ) : (
++        <p className="text-sm text-text-secondary">你还没有加入家庭。{familyManagementSupported ? "可以创建自己的家庭，或使用家人分享的邀请码加入。" : "请使用家人分享的邀请码加入。"}</p>
++      )}
++      <div className="flex gap-2">
++        {familyManagementSupported && (
++          <CuteButton fullWidth variant={mode === "create" ? "primary" : "secondary"} aria-expanded={mode === "create"} onClick={() => choose("create")}>
++            <Plus size={16} className="mr-1" />创建家庭
++          </CuteButton>
++        )}
++        <CuteButton fullWidth variant={mode === "join" ? "primary" : "secondary"} aria-expanded={mode === "join"} onClick={() => choose("join")}>
++          <UserPlus size={16} className="mr-1" />加入家庭
++        </CuteButton>
++      </div>
++      {mode && (mode !== "rename" || admin) && (
++        <form onSubmit={submit} className="space-y-3">
++          <CuteInput key={mode} label={mode === "join" ? "家庭邀请码" : "家庭名称"} required
++            className="w-full min-w-0" maxLength={mode === "join" ? 64 : 100}
++            placeholder={mode === "join" ? "输入家人分享的完整邀请码" : "输入家庭名称"}
++            value={value} onChange={e => setValue(e.target.value)} />
++          <CuteButton type="submit" fullWidth disabled={!value.trim() || (mode === "rename" && value.trim() === family?.name)}>
++            确认{labels[mode]}
++          </CuteButton>
++        </form>
++      )}
++    </CuteCard>
++  );
++}
+--- a/app/api/family/members/route.ts
++++ b/app/api/family/members/route.ts
+@@ -55,3 +55,17 @@
+     );
+   }
+ }
++
++export async function PATCH(request: Request) {
++  if (!GROWDESK_CONFIG.enabled) {
++    return NextResponse.json({ error: "家庭管理功能未启用" }, { status: 404 });
++  }
++  return growdeskIdentityEndpoints.familyMemberChange(request);
++}
++
++export async function DELETE(request: Request) {
++  if (!GROWDESK_CONFIG.enabled) {
++    return NextResponse.json({ error: "家庭管理功能未启用" }, { status: 404 });
++  }
++  return growdeskIdentityEndpoints.familyMemberChange(request);
++}
+--- a/lib/growdesk/bridge-endpoints.ts
++++ b/lib/growdesk/bridge-endpoints.ts
+@@ -225,6 +225,25 @@
+   };
+ }
+ 
++function familyErrorResponse(error: unknown): Response {
++  if (error instanceof BridgeError) {
++    const messages: Record<string, string> = {
++      LAST_FAMILY_ADMIN_PROTECTION: "家庭必须保留一位管理员，请先将其他成员设为家庭管理员。",
++      LAST_BABY_ADMIN_PROTECTION: "宝宝必须保留一位管理员，请先为相关宝宝指定其他管理员。",
++      MEMBER_NOT_FOUND: "该成员已不在家庭中，请刷新成员列表。",
++      FAMILY_NOT_FOUND: "家庭不存在或你已无权访问，请刷新页面。",
++      INVITE_NOT_FOUND: "邀请码无效、已使用或已过期，请联系家庭管理员重新生成。",
++      INVALID_ID: "家庭或成员 ID 格式错误。",
++      FORBIDDEN: "当前账号无权执行此家庭操作。",
++      UNAUTHORIZED: "登录已过期，请重新登录。",
++    };
++    if (Object.hasOwn(messages, error.code)) {
++      return json({ code: error.code, error: messages[error.code] }, error.status);
++    }
++  }
++  return bridgeErrorResponse(error);
++}
++
+ export function createIdentityEndpoints(deps: EndpointDependencies) {
+   return {
+     async me(request: Request): Promise<Response> {
+@@ -308,6 +327,61 @@
+       }
+     },
+ 
++    async familySettings(request: Request): Promise<Response> {
++      try {
++        const method = request.method;
++        if (method !== "POST" && method !== "PATCH") return json({ error: "Method not allowed" }, 405);
++        const csrf = deps.verifyCsrf(request);
++        if (csrf) return csrf;
++        const session = await deps.resolveSession(request);
++        if (!session) throw new BridgeError(401, "UNAUTHORIZED", "会话无效或已过期");
++        const body = await jsonObject(request);
++        const name = typeof body.name === "string" ? body.name.trim() : "";
++        if (!name || Array.from(name).length > 100) {
++          throw new BridgeError(400, "INVALID_FAMILY_NAME", "家庭名称需要 1 至 100 个字符。");
++        }
++        const path = method === "POST" ? "/api/v1/families" : `/api/v1/families/${pathId(body.familyId)}`;
++        const family = requireData(await deps.fetchApi<ApiFamily>(path, {
++          method, accessToken: session.accessToken, body: { name },
++        }));
++        if (!family || typeof family.id !== "string" || !family.id || typeof family.name !== "string"
++          || (method === "PATCH" && family.id !== body.familyId)) {
++          throw new BridgeError(502, "UPSTREAM_INVALID_RESPONSE", "GrowDesk 家庭响应无效");
++        }
++        return json({ family: { id: family.id, name: family.name } }, method === "POST" ? 201 : 200);
++      } catch (error) {
++        return familyErrorResponse(error);
++      }
++    },
++
++    async familyMemberChange(request: Request): Promise<Response> {
++      try {
++        const method = request.method;
++        if (method !== "PATCH" && method !== "DELETE") return json({ error: "Method not allowed" }, 405);
++        const csrf = deps.verifyCsrf(request);
++        if (csrf) return csrf;
++        const session = await deps.resolveSession(request);
++        if (!session) throw new BridgeError(401, "UNAUTHORIZED", "会话无效或已过期");
++        const body = await jsonObject(request);
++        // The target can be the caller (leave) or another member (remove).
++        // GrowDesk authorizes the acting principal from the session bearer.
++        const path = `/api/v1/families/${pathId(body.familyId)}/members/${pathId(body.userId)}`;
++        if (method === "PATCH" && body.role !== "admin" && body.role !== "member") {
++          throw new BridgeError(400, "INVALID_FAMILY_MEMBER_ROLE", "请选择家庭管理员或普通成员。");
++        }
++        const result = requireData(await deps.fetchApi<{ success?: true; removed?: true }>(path, {
++          method, accessToken: session.accessToken,
++          ...(method === "PATCH" ? { body: { role: body.role } } : {}),
++        }));
++        if ((method === "PATCH" ? result?.success : result?.removed) !== true) {
++          throw new BridgeError(502, "UPSTREAM_INVALID_RESPONSE", "GrowDesk 家庭成员操作响应无效");
++        }
++        return json({ success: true });
++      } catch (error) {
++        return familyErrorResponse(error);
++      }
++    },
++
+     async familyPreview(request: Request): Promise<Response> {
+       try {
+         if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
+@@ -335,7 +409,7 @@
+           inviterName: preview.inviterName,
+         });
+       } catch (error) {
+-        return bridgeErrorResponse(error);
++        return familyErrorResponse(error);
+       }
+     },
+ 
+@@ -380,7 +454,7 @@
+           role: joined.role,
+         });
+       } catch (error) {
+-        return bridgeErrorResponse(error);
++        return familyErrorResponse(error);
+       }
+     },
+ 
+@@ -398,7 +472,7 @@
+           members: members.map(member => mapMember(member, family.id, extended)),
+         });
+       } catch (error) {
+-        return bridgeErrorResponse(error);
++        return familyErrorResponse(error);
+       }
+     },
+ 
+@@ -428,7 +502,7 @@
+         }
+         return json({ familyId: family.id, inviteCode: invite.inviteCode, expiresAt: invite.expiresAt });
+       } catch (error) {
+-        return bridgeErrorResponse(error);
++        return familyErrorResponse(error);
+       }
+     },
+ 
+--- a/tests/unit/growdesk-family-baby-members.test.ts
++++ b/tests/unit/growdesk-family-baby-members.test.ts
+@@ -146,3 +146,90 @@
+     assert.equal(calls.length, 0);
+   });
+ });
++
++function familyRequest(method: string, body: unknown) {
++  return new Request("https://test.invalid/api/family", {
++    method,
++    headers: { "content-type": "application/json" },
++    body: JSON.stringify(body),
++  });
++}
++
++test("family management methods are enabled for both GrowDesk backends", () => {
++  for (const backend of ["typescript", "go"] as const) {
++    for (const method of ["POST", "PATCH"]) assert.ok(isBridgedMethod("/api/family", method, backend));
++    for (const method of ["GET", "PATCH", "DELETE"]) assert.ok(isBridgedMethod("/api/family/members", method, backend));
++    assert.equal(isBridgedMethod("/api/family", "DELETE", backend), false);
++    assert.equal(isBridgedMethod("/api/family/members", "POST", backend), false);
++  }
++});
++
++test("family writes send only the trimmed name with the authenticated token", async () => {
++  const family = { id: familyId, name: "test_family_new" };
++  for (const method of ["POST", "PATCH"]) {
++    const { endpoints, calls } = makeEndpoints({ result: { ...family, extra: 42 } });
++    const response = await endpoints.familySettings(familyRequest(method, {
++      familyId, name: " test_family_new ", userId: memberId, role: "admin", accessToken: "ignored",
++    }));
++    assert.equal(response.status, method === "POST" ? 201 : 200);
++    assert.deepEqual(await response.json(), { family });
++    assert.deepEqual(calls, [{
++      path: method === "POST" ? "/api/v1/families" : `/api/v1/families/${familyId}`,
++      options: { method, accessToken: session.accessToken, body: { name: family.name } },
++    }]);
++  }
++});
++
++test("role changes, removal and leaving address the target user with the caller's session", async () => {
++  for (const [method, userId, role] of [
++    ["PATCH", memberId, "admin"], ["PATCH", adminId, "member"],
++    ["DELETE", memberId, undefined], ["DELETE", adminId, undefined],
++  ] as const) {
++    const result = method === "DELETE" ? { removed: true } : { success: true };
++    const { endpoints, calls } = makeEndpoints({ result });
++    const response = await endpoints.familyMemberChange(familyRequest(method, { familyId, userId, role }));
++    assert.equal(response.status, 200);
++    assert.deepEqual(await response.json(), { success: true });
++    assert.deepEqual(calls, [{
++      path: `/api/v1/families/${familyId}/members/${userId}`,
++      options: { method, accessToken: session.accessToken, ...(role ? { body: { role } } : {}) },
++    }]);
++  }
++});
++
++test("family writes stop before transport on invalid request, missing session or CSRF denial", async () => {
++  const { endpoints, calls } = makeEndpoints();
++  for (const name of ["  ", "x".repeat(101)]) {
++    assert.equal((await endpoints.familySettings(familyRequest("POST", { name }))).status, 400);
++  }
++  assert.equal((await endpoints.familySettings(familyRequest("PATCH", { name: "test_family" }))).status, 400);
++  assert.equal((await endpoints.familyMemberChange(familyRequest("PATCH", { familyId, userId: memberId, role: "viewer" }))).status, 400);
++  assert.equal((await endpoints.familyMemberChange(familyRequest("DELETE", { familyId, userId: "../" }))).status, 400);
++  assert.equal(calls.length, 0);
++  for (const key of ["familySettings", "familyMemberChange"] as const) {
++    const request = () => familyRequest("PATCH", { familyId, userId: memberId, name: "test_family", role: "admin" });
++    const guest = makeEndpoints({ session: null });
++    assert.equal((await guest.endpoints[key](request())).status, 401);
++    assert.equal(guest.calls.length, 0);
++    const blocked = makeEndpoints({ csrf: new Response(null, { status: 403 }) });
++    assert.equal((await blocked.endpoints[key](request())).status, 403);
++    assert.equal(blocked.calls.length, 0);
++  }
++});
++
++test("family member bridge preserves conflict codes and explains admin protection", async () => {
++  for (const code of ["LAST_FAMILY_ADMIN_PROTECTION", "LAST_BABY_ADMIN_PROTECTION"]) {
++    const api = createIdentityEndpoints({
++      resolveSession: async () => session,
++      verifyCsrf: () => null,
++      fetchApi: async () => ({ ok: false, status: 409, error: { code, message: "upstream conflict" } }),
++    });
++    const response = await api.familyMemberChange(familyRequest("DELETE", { familyId, userId: adminId }));
++    assert.equal(response.status, 409);
++    const body = await response.json();
++    assert.equal(body.code, code);
++    assert.match(body.error, code.includes("FAMILY") ? /家庭管理员/ : /宝宝/);
++  }
++  const { endpoints } = makeEndpoints({ result: { success: true } });
++  assert.equal((await endpoints.familyMemberChange(familyRequest("DELETE", { familyId, userId: adminId }))).status, 502);
++});
+--- a/app/register/page.tsx
++++ b/app/register/page.tsx
+@@ -99,10 +99,13 @@
+         relation,
+       });
+ 
+-      const currentBaby = useBabyStore.getState().baby;
++      const { baby: currentBaby, family } = useBabyStore.getState();
+       if (currentBaby) {
+         showToast(`欢迎加入！已成功同步【${currentBaby.nickname}】的家庭记录 ✨`, "success");
+         router.push("/");
++      } else if (!family || inviteCode.trim()) {
++        showToast(family ? "已加入家庭，请联系宝宝管理员授权" : "账号已创建，请创建或加入家庭", "success");
++        router.push("/family");
+       } else {
+         showToast("账号与家庭已创建！请继续添加宝宝资料 ✨", "success");
+         router.push("/onboarding");
+@@ -201,14 +204,14 @@
+               </div>
+               <CuteInput
+                 type="text"
+-                placeholder="输入 6 位家庭邀请码（可选）"
++                placeholder="输入家庭邀请码（可选）"
+                 value={inviteCode}
+                 onChange={handleInviteCodeChange}
+-                maxLength={10}
++                maxLength={64}
+               />
+               <p className="text-[11px] text-text-muted mt-1 leading-relaxed">
+                 {previewData?.found
+-                  ? "已自动锁定受邀家庭，注册后直接同步已有宝宝档案。"
++                  ? "注册后加入受邀家庭，已有宝宝档案需要宝宝管理员单独授权。"
+                   : "若不填写，注册后将为你创建全新家庭空间，并由你添加宝宝。"}
+               </p>
+             </div>
+--- a/components/ui/FamilyCreatedShareModal.tsx
++++ b/components/ui/FamilyCreatedShareModal.tsx
+@@ -10,7 +10,6 @@
+   Share2,
+   Users,
+   ArrowRight,
+-  BellRing,
+ } from "lucide-react";
+ import { CuteButton } from "./CuteButton";
+ import { useToast } from "./Toast";
+@@ -35,7 +34,6 @@
+   const [copiedLink, setCopiedLink] = useState(false);
+   const [copiedText, setCopiedText] = useState(false);
+   const [copiedCode, setCopiedCode] = useState(false);
+-  const [showNotificationPrompt, setShowNotificationPrompt] = useState(false);
+ 
+   if (!isOpen) return null;
+ 
+@@ -49,14 +47,14 @@
+     if (!url) return;
+     navigator.clipboard.writeText(url);
+     setCopiedLink(true);
+-    showToast("专属加入链接已复制 ✨ 发给家人点击即可加入", "success");
++    showToast("注册链接已复制", "success");
+     setTimeout(() => setCopiedLink(false), 2000);
+   };
+ 
+   const handleCopyText = () => {
+     const url = getInviteUrl();
+     if (!url) return;
+-    const text = `🍼 快来加入【${babyName || "宝宝"}】的家庭育儿空间！点击专属链接直接加入，全家一起记录喂奶、睡眠与成长健康：\n${url}`;
++    const text = `邀请你加入【${familyName || "我的家庭"}】。已有账号可在家庭管理中输入邀请码 ${inviteCode}，新账号可点击链接注册。\n${url}`;
+     navigator.clipboard.writeText(text);
+     setCopiedText(true);
+     showToast("邀请文案已复制 💌 可直接发送到家庭微信群", "success");
+@@ -67,7 +65,7 @@
+     if (!inviteCode) return;
+     navigator.clipboard.writeText(inviteCode);
+     setCopiedCode(true);
+-    showToast("6 位邀请码已复制 📋", "success");
++    showToast("邀请码已复制 📋", "success");
+     setTimeout(() => setCopiedCode(false), 2000);
+   };
+ 
+@@ -83,15 +81,15 @@
+ 
+         <div>
+           <h3 className="text-base font-bold text-text-primary flex items-center justify-center gap-1.5">
+-            家庭育儿空间创建成功！
++            宝宝档案创建成功！
+             <Sparkles size={16} className="text-primary" />
+           </h3>
+           <p className="text-xs text-text-secondary mt-0.5">
+-            已为【{babyName || "宝宝"}】建档完毕，快邀请其他家长一起协同
++            已为【{babyName || "宝宝"}】建档。你可以在家庭管理中邀请家人并单独授权。
+           </p>
+         </div>
+ 
+-        {/* 专属链接与邀请码卡片 */}
++        {inviteCode ? (
+         <div className="bg-primary-soft/40 dark:bg-card/80 rounded-2xl p-3 border border-primary/20 text-left space-y-2.5">
+           <div className="flex items-center justify-between">
+             <span className="text-[11px] text-text-secondary font-medium">家庭专属邀请码</span>
+@@ -100,7 +98,7 @@
+               onClick={handleCopyCode}
+               className="text-xs font-mono font-bold text-primary flex items-center gap-1 hover:underline cursor-pointer"
+             >
+-              <span>{inviteCode || "------"}</span>
++              <span>{inviteCode}</span>
+               {copiedCode ? <Check size={12} /> : <Copy size={12} />}
+             </button>
+           </div>
+@@ -129,6 +127,12 @@
+           </div>
+         </div>
+ 
++        ) : (
++          <a className="block rounded-2xl bg-primary-soft px-3 py-3 text-sm font-medium text-primary" href="/family">
++            前往家庭管理
++          </a>
++        )}
++
+         {/* 推荐开启通知组件 */}
+         <NotificationPromptCard />
+ 
+--- a/app/(main)/page.tsx
++++ b/app/(main)/page.tsx
+@@ -87,6 +87,7 @@
+ 
+   const scope = useBabyStore(recordScopeKey);
+   const user = useBabyStore((s) => s.user);
++  const family = useBabyStore((s) => s.family);
+   const baby = useBabyStore((s) => s.baby);
+   const dailySummary = useBabyStore((s) => s.dailySummary);
+   const aiDailySummary = useBabyStore((s) => s.aiDailySummary);
+@@ -297,16 +298,19 @@
+         <CuteCard className="p-6">
+           <p className="text-lg font-bold text-text-primary mb-1">欢迎使用宝宝成长工作台</p>
+           <p className="text-sm text-text-secondary mb-5">
+-            {user ? "先完善宝宝信息，开始记录日常与生长发育" : "登录或注册账号，与家庭成员共同记录宝宝成长"}
++            {user ? (family ? "可以添加宝宝，或请宝宝管理员授权访问已有档案。" : "请先创建家庭或加入家人的家庭。") : "登录或注册账号，与家庭成员共同记录宝宝成长"}
+           </p>
+           {user ? (
+-            <CuteButton
+-              onClick={() => router.push("/onboarding")}
+-              size="lg"
+-              fullWidth
+-            >
+-              立即设置宝宝信息
+-            </CuteButton>
++            <div className="space-y-2">
++              {family && (
++                <CuteButton onClick={() => router.push("/onboarding")} size="lg" fullWidth>
++                  立即设置宝宝信息
++                </CuteButton>
++              )}
++              <CuteButton onClick={() => router.push("/family")} variant={family ? "secondary" : "primary"} fullWidth>
++                {family ? "家庭管理" : "创建或加入家庭"}
++              </CuteButton>
++            </div>
+           ) : (
+             <div className="flex flex-col gap-2 w-full max-w-xs mx-auto">
+               <CuteButton
+@@ -411,9 +415,9 @@
+           </button>
+           <button
+             onClick={() => router.push("/family")}
+-            aria-label="家庭共享"
++            aria-label="家庭管理"
+             className="w-9 h-9 rounded-full bg-white shadow-soft flex items-center justify-center btn-press text-text-secondary hover:text-primary relative cursor-pointer"
+-            title="家庭成员与邀请码"
++            title="家庭管理与邀请码"
+           >
+             <Users size={16} />
+           </button>
+--- a/app/(main)/settings/page.tsx
++++ b/app/(main)/settings/page.tsx
+@@ -6,7 +6,7 @@
+ import { useBabyStore } from "@/stores/useBabyStore";
+ 
+ const settingsLinks = [
+-  { href: "/family", label: "家庭成员", description: "管理家庭成员与共享" },
++  { href: "/family", label: "家庭管理", description: "创建或切换家庭，管理成员与宝宝授权" },
+   { href: "/notifications", label: "通知", description: "查看提醒与通知记录" },
+ ];
+ 
+--- a/components/navigation/DesktopSidebar.tsx
++++ b/components/navigation/DesktopSidebar.tsx
+@@ -48,7 +48,7 @@
+   { path: "/development", label: "发育里程碑", icon: Star },
+   { path: "/books", label: "早教与绘本", icon: BookOpen },
+   { path: "/weather", label: "天气与穿衣建议", icon: CloudSun },
+-  { path: "/family", label: "家庭成员共享", icon: Users },
++  { path: "/family", label: "家庭管理", icon: Users },
+ ];
+ 
+ const quickShortcuts: { type: RecordDrawerType; label: string; icon: any; color: string }[] = [
+--- a/lib/growdesk/bridge-policy.ts
++++ b/lib/growdesk/bridge-policy.ts
+@@ -17,7 +17,8 @@
+   "/api/auth/me": ["GET"],
+   "/api/baby": ["GET", "POST", "PUT"],
+   "/api/baby/members": ["GET", "POST", "DELETE"],
+-  "/api/family/members": ["GET"],
++  "/api/family": ["POST", "PATCH"],
++  "/api/family/members": ["GET", "PATCH", "DELETE"],
+   "/api/family/invite": ["POST"],
+   "/api/family/join": ["POST"],
+   "/api/family/preview": ["GET"],
+--- a/scripts/check-production-writers.mjs
++++ b/scripts/check-production-writers.mjs
+@@ -21,6 +21,8 @@
+ 
+ // Business routes that require dual-mode mediation under BFF mode
+ const REQUIRED_BUSINESS_ROUTES = [
++  "app/api/family/route.ts",
++  "app/api/family/members/route.ts",
+   "app/api/records/feeding/route.ts",
+   "app/api/records/diaper/route.ts",
+   "app/api/records/sleep/route.ts",
+--- a/app/family/page.tsx
++++ b/app/family/page.tsx
+@@ -5,10 +5,10 @@
+ import { AppHeader } from "@/components/ui/AppHeader";
+ import { CuteCard } from "@/components/ui/CuteCard";
+ import { CuteButton } from "@/components/ui/CuteButton";
+-import { CuteInput } from "@/components/ui/CuteInput";
++import { FamilyControls, type RunFamilyAction } from "./FamilyControls";
+ import { useToast } from "@/components/ui/Toast";
+ import { useBabyStore } from "@/stores/useBabyStore";
+-import { Users, Copy, Check, UserPlus, LogOut, ShieldCheck, Smartphone, Sparkles, ChevronRight, Baby, Camera, Link as LinkIcon, Share2, BookOpen, Key, Bot } from "lucide-react";
++import { Users, Copy, Check, LogOut, ShieldCheck, Smartphone, Sparkles, ChevronRight, Baby, Camera, Link as LinkIcon, Share2, BookOpen, Key, Bot } from "lucide-react";
+ import { InstallGuideModal } from "@/components/ui/InstallGuideModal";
+ import { FeatureTourModal } from "@/components/ui/FeatureTourModal";
+ import { PersonalTokenModal } from "@/components/user/PersonalTokenModal";
+@@ -35,7 +35,10 @@
+     grantBabyMember,
+     revokeBabyMember,
+     fetchBaby,
+-    joinFamily,
++    familyManagementSupported,
++    updateFamilyMember,
++    removeFamilyMember,
++    leaveFamily,
+     selectBaby,
+     createFamilyInvite,
+     logout,
+@@ -44,8 +47,27 @@
+   const [copied, setCopied] = useState(false);
+   const [copiedLink, setCopiedLink] = useState(false);
+   const [copiedText, setCopiedText] = useState(false);
+-  const [joinCode, setJoinCode] = useState("");
+-  const [joining, setJoining] = useState(false);
++  const [managing, setManaging] = useState(false);
++  const myRole = familyMembers.find(member => member.userId === user?.id)?.role;
++  const admin = myRole === "admin";
++  const currentBabies = babies.filter(item => item.familyId === family?.id);
++  const canManageBaby = (admin || myRole === "member") && babyMembers.some(item => item.userId === user?.id && item.role === "admin");
++
++  const run: RunFamilyAction = async (action, message) => {
++    if (managing) return false;
++    setManaging(true);
++    try {
++      await action();
++      showToast(message, "success");
++      return true;
++    } catch (error) {
++      showToast(error instanceof Error ? error.message : "操作失败，请稍后重试", "error");
++      return false;
++    } finally {
++      setManaging(false);
++    }
++  };
++
+   const [isInstallModalOpen, setIsInstallModalOpen] = useState(false);
+   const [isTourModalOpen, setIsTourModalOpen] = useState(false);
+   const [isTokenModalOpen, setIsTokenModalOpen] = useState(false);
+@@ -55,20 +77,18 @@
+   const [updatingBabyMember, setUpdatingBabyMember] = useState<string | null>(null);
+ 
+   useEffect(() => {
+-    fetchBaby();
+-    fetchUser().then((u) => {
+-      if (!u) {
+-        router.push("/login");
+-      } else {
+-        fetchFamilyMembers();
+-      }
++    void fetchUser().then(u => {
++      if (!u) router.replace("/login");
+     });
+-  }, [fetchBaby, fetchUser, fetchFamilyMembers, router]);
++  }, [fetchUser, router]);
+ 
+   useEffect(() => {
+-    if (user) fetchBabyMembers(selectedBabyId ?? "");
+-  }, [user, selectedBabyId, fetchBabyMembers]);
+-
++    if (user?.id && family?.id) void fetchFamilyMembers();
++  }, [user?.id, family?.id, fetchFamilyMembers]);
++
++  useEffect(() => {
++    if (user?.id && family?.id) void fetchBabyMembers(selectedBabyId ?? "");
++  }, [user?.id, family?.id, selectedBabyId, fetchBabyMembers]);
+ 
+   const getInviteUrl = () => {
+     if (typeof window === "undefined" || !family?.inviteCode) return "";
+@@ -102,58 +122,49 @@
+     }
+   };
+ 
+-  const handleCopyCode = () => {
++  const copy = async (value: string) => {
++    try {
++      await navigator.clipboard.writeText(value);
++      return true;
++    } catch {
++      showToast("无法访问剪贴板，请长按选择并复制邀请码", "error");
++      return false;
++    }
++  };
++
++  const handleCopyCode = async () => {
+     if (!family?.inviteCode) return;
+-    navigator.clipboard.writeText(family.inviteCode);
++    if (!await copy(family.inviteCode)) return;
+     setCopied(true);
+     showToast("家庭邀请码已复制到剪贴板 📋");
+     setTimeout(() => setCopied(false), 2000);
+   };
+ 
+-  const handleCopyLink = () => {
++  const handleCopyLink = async () => {
+     const url = getInviteUrl();
+     if (!url) return;
+-    navigator.clipboard.writeText(url);
++    if (!await copy(url)) return;
+     setCopiedLink(true);
+-    showToast("专属邀请链接已复制，发给家人点击即可一键加入 ✨");
++    showToast("注册链接已复制，已有账号可直接使用邀请码");
+     setTimeout(() => setCopiedLink(false), 2000);
+   };
+ 
+-  const handleCopyInviteText = () => {
++  const handleCopyInviteText = async () => {
+     const url = getInviteUrl();
+     if (!url) return;
+-    const babyName = baby?.nickname || "宝宝";
+-    const text = `🍼 快来加入【${babyName}】的家庭育儿空间！点击专属链接直接加入，全家一起记录喂奶、睡眠与生长健康：\n${url}`;
+-    navigator.clipboard.writeText(text);
++    const text = `邀请你加入【${family?.name}】。已有账号请在家庭管理中输入邀请码 ${family?.inviteCode}，新账号可点击链接注册。宝宝记录需另行授权。\n${url}`;
++    if (!await copy(text)) return;
+     setCopiedText(true);
+     showToast("完整邀请文案已复制，可直接粘贴微信分享给家人 💌");
+     setTimeout(() => setCopiedText(false), 2000);
+   };
+ 
+-  const handleJoin = async (e: React.FormEvent) => {
+-    e.preventDefault();
+-    if (!joinCode.trim()) {
+-      showToast("请输入邀请码");
+-      return;
+-    }
+-    setJoining(true);
+-    try {
+-      const result = await joinFamily(joinCode.trim());
+-      showToast(result.message || "成功加入家庭！");
+-      setJoinCode("");
+-    } catch (err: any) {
+-      showToast(err?.message || "加入家庭失败，请检查邀请码");
+-    } finally {
+-      setJoining(false);
+-    }
+-  };
+-
+-  const handleGrantBabyAccess = async (userId: string) => {
++  const handleGrantBabyAccess = async (userId: string, role: "admin" | "member" = "member") => {
+     if (!selectedBabyId || updatingBabyMember) return;
+     setUpdatingBabyMember(userId);
+     try {
+-      await grantBabyMember(selectedBabyId, userId);
+-      showToast("已授权该成员访问当前宝宝", "success");
++      await grantBabyMember(selectedBabyId, userId, role);
++      showToast(role === "admin" ? "已设为宝宝管理员" : "已授权该成员访问当前宝宝", "success");
+     } catch (err: any) {
+       showToast(err?.message || "授权宝宝访问失败，请稍后重试", "error");
+     } finally {
+@@ -196,10 +207,12 @@
+ 
+   const [refreshing, setRefreshing] = useState(false);
+   const handleRefresh = async () => {
+-    if (refreshing) return;
++    if (refreshing || managing || creatingInvite || switchingBaby || updatingBabyMember) return;
+     setRefreshing(true);
+     try {
+-      await Promise.all([fetchBaby(true), fetchUser(), fetchFamilyMembers()]);
++      await fetchUser(true);
++      const current = useBabyStore.getState();
++      await Promise.all([fetchFamilyMembers(), current.selectedBabyId && fetchBaby(true), current.family && fetchBabyMembers(current.selectedBabyId ?? "")]);
+     } finally {
+       setTimeout(() => setRefreshing(false), 500);
+     }
+@@ -207,305 +220,312 @@
+ 
+   return (
+     <div className="min-h-screen bg-bg-canvas px-4 pt-4 pb-28 max-w-4xl mx-auto">
+-      <AppHeader title="家庭成员与共享" showBack onRefresh={handleRefresh} refreshing={refreshing} />
+-
+-      {/* Family Info & Invite Card */}
+-      <CuteCard variant="gradient" className="mt-4 mb-5 shadow-card">
+-        <div className="flex items-center justify-between mb-3">
+-          <div className="flex items-center gap-2">
+-            <Users className="text-primary" size={20} />
+-            <h2 className="text-base font-bold text-text-primary">
+-              {family?.name || "家庭育儿空间"}
+-            </h2>
+-          </div>
+-          <span className="text-xs px-2.5 py-0.5 rounded-full bg-white dark:bg-card border border-primary/20 text-primary font-medium shadow-2xs">
+-            {familyMembers.length} 位成员
+-          </span>
+-        </div>
+-
+-        <p className="text-xs text-text-secondary mb-4 leading-relaxed">
+-          {babyMembersSupported
+-            ? "把专属链接或邀请码分享给家人。加入家庭后，宝宝管理员还可以按宝宝单独授权访问记录。"
+-            : "把专属链接或邀请码分享给宝爸、爷爷奶奶、姥姥姥爷或看护人员，点击即可直接加入，共享喂奶、睡眠、成长与疫苗全部记录。"}
+-        </p>
+-
+-        {/* 邀请码与快捷操作栏 */}
+-        <div className="bg-white dark:bg-card rounded-2xl p-3.5 border border-primary/25 shadow-xs space-y-3">
+-          <div className="flex items-center justify-between gap-3">
+-            <div>
+-              <span className="text-[11px] text-text-secondary dark:text-gray-400 block font-medium">家庭一次性邀请码</span>
+-              <span className="text-xl font-mono font-bold tracking-widest text-primary">
+-                {family?.inviteCode || "尚未生成"}
+-              </span>
+-              {family?.inviteExpiresAt && (
+-                <span className="text-[10px] text-text-muted block mt-0.5">
+-                  有效期至 {new Date(family.inviteExpiresAt).toLocaleString("zh-CN")}
+-                </span>
++      <AppHeader title="家庭管理" showBack onRefresh={handleRefresh} refreshing={refreshing} />
++      {user && (
++        <fieldset className="min-w-0" disabled={managing || refreshing || creatingInvite || !!switchingBaby || !!updatingBabyMember}>
++          <FamilyControls key={user.id + ":" + (family?.id ?? "")} admin={admin} run={run} />
++          {family && (
++            <>
++              {(admin || (!familyManagementSupported && family.inviteCode)) && (
++              <CuteCard variant="gradient" className="mb-5 shadow-card">
++                <h2 className="flex items-center gap-2 mb-2 font-bold text-text-primary">
++                  <Users className="text-primary" size={20} /> 邀请家人
++                </h2>
++                <p className="text-xs text-text-secondary mb-4 leading-relaxed">
++                  {familyManagementSupported
++                    ? "每个邀请码仅可使用一次，7 天内有效。加入家庭后，宝宝管理员可按宝宝单独授权。"
++                    : "把邀请码分享给家人，加入家庭后可共享喂奶、睡眠、成长与疫苗全部记录。"}
++                </p>
++
++                {/* 邀请码与快捷操作栏 */}
++                <div className="bg-white dark:bg-card rounded-2xl p-3.5 border border-primary/25 shadow-xs space-y-3">
++                  <div className="flex flex-wrap items-center justify-between gap-3">
++                    <div>
++                      <span className="text-[11px] text-text-secondary dark:text-gray-400 block font-medium">家庭一次性邀请码</span>
++                      <span className="select-all break-all text-xl font-mono font-bold tracking-widest text-primary">
++                        {family?.inviteCode || "尚未生成"}
++                      </span>
++                      {family?.inviteExpiresAt && (
++                        <span className="text-[10px] text-text-muted block mt-0.5">
++                          有效期至 {new Date(family.inviteExpiresAt).toLocaleString("zh-CN")}
++                        </span>
++                      )}
++                    </div>
++                    {family?.inviteCode ? (
++                      <CuteButton size="sm" variant="secondary" onClick={handleCopyCode}>
++                        {copied ? <Check size={14} className="mr-1" /> : <Copy size={14} className="mr-1" />}
++                        {copied ? "已复制码" : "复制邀请码"}
++                      </CuteButton>
++                    ) : (
++                      <CuteButton size="sm" variant="primary" onClick={handleCreateInvite} disabled={creatingInvite}>
++                        <Key size={14} className="mr-1" />
++                        {creatingInvite ? "生成中..." : "生成邀请码"}
++                      </CuteButton>
++                    )}
++                  </div>
++
++                  {/* 快捷专属链接与文案 */}
++                  {family?.inviteCode && (
++                    <div className="pt-2.5 border-t border-divider/60 flex flex-col sm:flex-row gap-2">
++                      <CuteButton
++                        size="sm"
++                        variant="primary"
++                        onClick={handleCopyLink}
++                        className="flex-1 justify-center"
++                      >
++                        {copiedLink ? <Check size={14} className="mr-1.5" /> : <LinkIcon size={14} className="mr-1.5" />}
++                        {copiedLink ? "链接已复制" : "复制专属加入链接"}
++                      </CuteButton>
++
++                      <CuteButton
++                        size="sm"
++                        variant="secondary"
++                        onClick={handleCopyInviteText}
++                        className="flex-1 justify-center"
++                      >
++                        {copiedText ? <Check size={14} className="mr-1.5" /> : <Share2 size={14} className="mr-1.5" />}
++                        {copiedText ? "文案已复制" : "复制微信邀请文案"}
++                      </CuteButton>
++                    </div>
++                  )}
++                </div>
++                {familyManagementSupported && family.inviteCode && (
++                  <CuteButton size="sm" variant="ghost" className="mt-2" onClick={handleCreateInvite}>再生成一个邀请码</CuteButton>
++                )}
++              </CuteCard>
+               )}
+-            </div>
+-            {family?.inviteCode ? (
+-              <CuteButton size="sm" variant="secondary" onClick={handleCopyCode}>
+-                {copied ? <Check size={14} className="mr-1" /> : <Copy size={14} className="mr-1" />}
+-                {copied ? "已复制码" : "复制邀请码"}
+-              </CuteButton>
+-            ) : (
+-              <CuteButton size="sm" variant="primary" onClick={handleCreateInvite} disabled={creatingInvite}>
+-                <Key size={14} className="mr-1" />
+-                {creatingInvite ? "生成中..." : "生成邀请码"}
+-              </CuteButton>
+-            )}
+-          </div>
+-
+-          {/* 快捷专属链接与文案 */}
+-          {family?.inviteCode && (
+-            <div className="pt-2.5 border-t border-divider/60 flex flex-col sm:flex-row gap-2">
+-              <CuteButton
+-                size="sm"
+-                variant="primary"
+-                onClick={handleCopyLink}
+-                className="flex-1 justify-center"
++
++              {currentBabies.length > 1 && (
++                <CuteCard className="p-3.5 mb-5">
++                  <p className="text-xs font-semibold text-text-secondary mb-2">选择当前宝宝</p>
++                  <div className="grid grid-cols-2 gap-2">
++                    {currentBabies.map((item) => (
++                      <button
++                        key={item.id}
++                        type="button"
++                        onClick={() => handleSelectBaby(item.id)}
++                        disabled={Boolean(switchingBaby)}
++                        className={item.id === selectedBabyId
++                          ? "flex items-center gap-2 rounded-xl border border-primary bg-primary-soft/60 px-2.5 py-2 text-left"
++                          : "flex items-center gap-2 rounded-xl border border-divider px-2.5 py-2 text-left hover:border-primary/50"}
++                      >
++                        {item.avatarUrl ? (
++                          <BabyAvatar src={item.avatarUrl} alt={item.nickname} size={30} />
++                        ) : (
++                          <span className="w-[30px] h-[30px] rounded-full bg-primary-soft flex items-center justify-center"><Baby size={16} className="text-primary" /></span>
++                        )}
++                        <span className="min-w-0">
++                          <span className="block text-xs font-semibold truncate">{item.nickname}</span>
++                          <span className="block text-[10px] text-text-muted truncate">
++                            {families.find((familyItem) => familyItem.id === item.familyId)?.name || "家庭"}
++                          </span>
++                        </span>
++                      </button>
++                    ))}
++                  </div>
++                </CuteCard>
++              )}
++
++              {(baby || !familyManagementSupported || admin || myRole === "member") && (<>
++              <h3 className="text-sm font-semibold text-text-secondary mb-2 px-1">宝宝档案</h3>
++              <CuteCard
++                className="p-3.5 mb-6 bg-gradient-to-r from-primary-light/70 via-pink-50/50 to-lavender/15 border border-primary/25 cursor-pointer hover:shadow-md transition-all"
++                onClick={() => router.push("/onboarding")}
+               >
+-                {copiedLink ? <Check size={14} className="mr-1.5" /> : <LinkIcon size={14} className="mr-1.5" />}
+-                {copiedLink ? "链接已复制" : "复制专属加入链接"}
+-              </CuteButton>
+-
+-              <CuteButton
+-                size="sm"
+-                variant="secondary"
+-                onClick={handleCopyInviteText}
+-                className="flex-1 justify-center"
+-              >
+-                {copiedText ? <Check size={14} className="mr-1.5" /> : <Share2 size={14} className="mr-1.5" />}
+-                {copiedText ? "文案已复制" : "复制微信邀请文案"}
+-              </CuteButton>
+-            </div>
+-          )}
+-        </div>
+-      </CuteCard>
+-
+-
+-      {families.length > 1 && (
+-        <CuteCard className="p-3.5 mb-5">
+-          <p className="text-xs font-semibold text-text-secondary mb-2">已加入的家庭</p>
+-          <div className="flex flex-wrap gap-2">
+-            {families.map((item) => (
+-              <span
+-                key={item.id}
+-                className={item.id === family?.id
+-                  ? "px-2.5 py-1 rounded-full bg-primary text-white text-xs font-medium"
+-                  : "px-2.5 py-1 rounded-full bg-primary-soft/50 text-text-secondary text-xs"}
+-              >
+-                {item.name}
+-              </span>
+-            ))}
+-          </div>
+-        </CuteCard>
+-      )}
+-
+-      {babies.length > 1 && (
+-        <CuteCard className="p-3.5 mb-5">
+-          <p className="text-xs font-semibold text-text-secondary mb-2">选择当前宝宝</p>
+-          <div className="grid grid-cols-2 gap-2">
+-            {babies.map((item) => (
+-              <button
+-                key={item.id}
+-                type="button"
+-                onClick={() => handleSelectBaby(item.id)}
+-                disabled={Boolean(switchingBaby)}
+-                className={item.id === selectedBabyId
+-                  ? "flex items-center gap-2 rounded-xl border border-primary bg-primary-soft/60 px-2.5 py-2 text-left"
+-                  : "flex items-center gap-2 rounded-xl border border-divider px-2.5 py-2 text-left hover:border-primary/50"}
+-              >
+-                {item.avatarUrl ? (
+-                  <BabyAvatar src={item.avatarUrl} alt={item.nickname} size={30} />
+-                ) : (
+-                  <span className="w-[30px] h-[30px] rounded-full bg-primary-soft flex items-center justify-center"><Baby size={16} className="text-primary" /></span>
+-                )}
+-                <span className="min-w-0">
+-                  <span className="block text-xs font-semibold truncate">{item.nickname}</span>
+-                  <span className="block text-[10px] text-text-muted truncate">
+-                    {families.find((familyItem) => familyItem.id === item.familyId)?.name || "家庭"}
+-                  </span>
+-                </span>
+-              </button>
+-            ))}
+-          </div>
+-        </CuteCard>
+-      )}
+-
+-      {/* Baby Info & Avatar Card */}
+-      <h3 className="text-sm font-semibold text-text-secondary mb-2 px-1">宝宝档案</h3>
+-      <CuteCard
+-        className="p-3.5 mb-6 bg-gradient-to-r from-primary-light/70 via-pink-50/50 to-lavender/15 border border-primary/25 cursor-pointer hover:shadow-md transition-all"
+-        onClick={() => router.push("/onboarding")}
+-      >
+-        <div className="flex items-center justify-between">
+-          <div className="flex items-center gap-3">
+-            <div className="relative">
+-              <div className="w-12 h-12 rounded-full bg-primary-soft flex items-center justify-center overflow-hidden shadow-soft">
+-                {baby?.avatarUrl ? (
+-                  <BabyAvatar src={baby.avatarUrl} alt={baby.nickname} size={48} />
+-                ) : (
+-                  <Baby size={24} className="text-primary" />
++                <div className="flex items-center justify-between">
++                  <div className="flex items-center gap-3">
++                    <div className="relative">
++                      <div className="w-12 h-12 rounded-full bg-primary-soft flex items-center justify-center overflow-hidden shadow-soft">
++                        {baby?.avatarUrl ? (
++                          <BabyAvatar src={baby.avatarUrl} alt={baby.nickname} size={48} />
++                        ) : (
++                          <Baby size={24} className="text-primary" />
++                        )}
++                      </div>
++                      <div className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-primary text-white flex items-center justify-center shadow-xs">
++                        <Camera size={11} />
++                      </div>
++                    </div>
++                    <div>
++                      <p className="text-sm font-bold text-text-primary flex items-center gap-1.5">
++                        {baby?.nickname || "添加宝宝"}
++                        <span className="text-xs font-normal text-text-secondary">
++                          {baby && (baby.gender === "male" ? "👦" : "👧")}
++                        </span>
++                      </p>
++                      <p className="text-xs text-primary font-medium mt-0.5 flex items-center gap-0.5">
++                        {baby ? "点击更换头像与修改宝宝信息" : "在当前家庭创建宝宝档案"}
++                      </p>
++                    </div>
++                  </div>
++                  <ChevronRight size={18} className="text-text-muted" />
++                </div>
++              </CuteCard>
++
++              </>)}
++
++              {/* Member list */}
++              <h3 className="text-sm font-semibold text-text-secondary mb-3 px-1">当前家庭成员（{familyMembers.length}）</h3>
++              <div className="space-y-2.5 mb-6">
++                {familyMembers.map((member) => (
++                  <CuteCard key={member.id} className="p-3.5 flex flex-wrap gap-3 items-center justify-between break-all">
++                    <div className="flex items-center gap-3">
++                      <div className="w-10 h-10 rounded-full bg-primary-soft text-primary font-bold flex items-center justify-center text-sm shadow-soft">
++                        {member.displayName.slice(0, 1)}
++                      </div>
++                      <div>
++                        <div className="flex items-center gap-1.5">
++                          <span className="text-sm font-bold text-text-primary">
++                            {member.displayName}
++                          </span>
++                          {member.userId === user?.id && (
++                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-mint/15 text-mint font-medium">
++                              我
++                            </span>
++                          )}
++                          {member.role === "viewer" && <span className="text-xs text-text-muted">仅查看</span>}
++                          {member.role === "admin" && (
++                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/10 text-primary font-medium flex items-center gap-0.5">
++                              <ShieldCheck size={10} /> 家庭管理员
++                            </span>
++                          )}
++                        </div>
++                        <span className="text-xs text-text-muted">
++                          {member.username ? "@" + member.username + " · " : ""}{member.relation ? (relationLabels[member.relation] || member.relation) : "家庭成员"}
++                        </span>
++                      </div>
++                    </div>
++                    {familyManagementSupported && admin && member.userId !== user.id && (
++                      <div className="flex gap-1 ml-auto">
++                        <CuteButton size="sm" variant="secondary" onClick={() => {
++                          const promote = member.role !== "admin";
++                          const action = promote ? "设为家庭管理员" : "改为普通成员";
++                          if (window.confirm(`将「${member.displayName}」${action}？家庭管理员可以管理家庭和成员，宝宝授权需单独设置。`)) {
++                            void run(() => updateFamilyMember(member.userId, promote ? "admin" : "member"), "家庭角色已更新");
++                          }
++                        }}>{member.role === "admin" ? "改为普通成员" : "设为管理员"}</CuteButton>
++                        <CuteButton size="sm" variant="ghost" onClick={() => {
++                          if (window.confirm(`从「${family.name}」移除「${member.displayName}」？对方将失去该家庭下所有宝宝的访问权限。`)) {
++                            void run(() => removeFamilyMember(member.userId), "已移除家庭成员");
++                          }
++                        }}>移除</CuteButton>
++                      </div>
++                    )}
++                  </CuteCard>
++                ))}
++                {familyManagementSupported && !myRole && (
++                  <p className="text-sm text-text-secondary">暂未获取到本人角色，请刷新重试。</p>
+                 )}
+               </div>
+-              <div className="absolute -bottom-0.5 -right-0.5 w-5 h-5 rounded-full bg-primary text-white flex items-center justify-center shadow-xs">
+-                <Camera size={11} />
+-              </div>
+-            </div>
+-            <div>
+-              <p className="text-sm font-bold text-text-primary flex items-center gap-1.5">
+-                {baby?.nickname || "未设置宝宝"}
+-                <span className="text-xs font-normal text-text-secondary">
+-                  {baby?.gender === "male" ? "👦" : "👧"}
+-                </span>
+-              </p>
+-              <p className="text-xs text-primary font-medium mt-0.5 flex items-center gap-0.5">
+-                点击更换头像与修改宝宝信息
+-              </p>
+-            </div>
+-          </div>
+-          <ChevronRight size={18} className="text-text-muted" />
+-        </div>
+-      </CuteCard>
+-
+-      {/* Member list */}
+-      <h3 className="text-sm font-semibold text-text-secondary mb-3 px-1">当前家庭成员</h3>
+-      <div className="space-y-2.5 mb-6">
+-        {familyMembers.map((member) => (
+-          <CuteCard key={member.id} className="p-3.5 flex items-center justify-between">
+-            <div className="flex items-center gap-3">
+-              <div className="w-10 h-10 rounded-full bg-primary-soft text-primary font-bold flex items-center justify-center text-sm shadow-soft">
+-                {member.displayName.slice(0, 1)}
+-              </div>
+-              <div>
+-                <div className="flex items-center gap-1.5">
+-                  <span className="text-sm font-bold text-text-primary">
+-                    {member.displayName}
+-                  </span>
+-                  {member.userId === user?.id && (
+-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-mint/15 text-mint font-medium">
+-                      我
+-                    </span>
++
++              {/* Baby-level access control */}
++              {babyMembersSupported && (
++                <>
++                  <h3 className="text-sm font-semibold text-text-secondary mb-3 px-1">宝宝访问权限</h3>
++                  {baby && selectedBabyId ? (
++                <CuteCard className="p-4 mb-6">
++                  <div className="flex items-start justify-between gap-3 mb-3">
++                    <div>
++                      <p className="text-sm font-bold text-text-primary">{baby.nickname} 的授权成员</p>
++                      <p className="text-[11px] text-text-secondary mt-1 leading-relaxed">
++                        加入家庭只建立家庭关系；只有这里列出的成员才能访问这个宝宝的记录。
++                      </p>
++                    </div>
++                    <ShieldCheck size={18} className="text-primary shrink-0 mt-0.5" />
++                  </div>
++
++                  <div className="space-y-2">
++                    {babyMembers.length === 0 ? (
++                      <p className="text-xs text-text-muted py-2">暂时没有可显示的授权成员。</p>
++                    ) : babyMembers.map((member) => {
++                      const familyMember = familyMembers.find((item) => item.userId === member.userId);
++                      const isCurrentUser = member.userId === user?.id;
++                      const roleLabel = member.role === "admin" ? "宝宝管理员" : member.role === "viewer" ? "仅查看" : "可编辑记录";
++                      return (
++                        <div key={`${member.babyId}:${member.userId}`} className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-divider px-3 py-2.5">
++                          <div className="min-w-0">
++                            <p className="text-xs font-semibold text-text-primary truncate">
++                              {familyMember?.displayName || member.displayName}
++                              {isCurrentUser && <span className="ml-1.5 text-[10px] text-mint">当前账号</span>}
++                            </p>
++                            <p className="text-[10px] text-text-muted truncate">
++                              {familyMember?.username ? `@${familyMember.username} · ` : ""}{roleLabel}
++                            </p>
++                          </div>
++                          {canManageBaby && !isCurrentUser && member.role !== "admin" && familyMember && familyMember.role !== "viewer" && (
++                            <CuteButton size="sm" variant="secondary" onClick={() => {
++                              if (window.confirm(`将「${member.displayName}」设为「${baby.nickname}」的宝宝管理员？对方将能授权或撤回其他成员的访问权限。`)) {
++                                void handleGrantBabyAccess(member.userId, "admin");
++                              }
++                            }}>设为宝宝管理员</CuteButton>
++                          )}
++                          {canManageBaby && !isCurrentUser && (
++                            <CuteButton
++                              size="sm"
++                              variant="secondary"
++                              onClick={() => { if (window.confirm(`撤回「${member.displayName}」对「${baby.nickname}」的访问权限？`)) void handleRevokeBabyAccess(member.userId); }}
++                              disabled={Boolean(updatingBabyMember)}
++                            >
++                              {updatingBabyMember === member.userId ? "处理中..." : "撤回访问"}
++                            </CuteButton>
++                          )}
++                        </div>
++                      );
++                    })}
++                  </div>
++
++                  {canManageBaby && (
++                    <div className="mt-3 pt-3 border-t border-divider/70 space-y-2">
++                      <p className="text-[11px] font-semibold text-text-secondary">授权当前家庭成员</p>
++                      {familyMembers.filter((member) => !babyMembers.some((item) => item.userId === member.userId)).map((member) => (
++                        <div key={member.userId} className="flex items-center justify-between gap-3 rounded-xl bg-primary-soft/25 px-3 py-2.5">
++                          <div className="min-w-0">
++                            <p className="text-xs font-semibold text-text-primary truncate">{member.displayName}</p>
++                            <p className="text-[10px] text-text-muted truncate">
++                              {member.username ? `@${member.username} · ` : ""}已加入家庭，等待宝宝授权
++                            </p>
++                          </div>
++                          <CuteButton
++                            size="sm"
++                            variant="primary"
++                            onClick={() => handleGrantBabyAccess(member.userId)}
++                            disabled={Boolean(updatingBabyMember)}
++                          >
++                            {updatingBabyMember === member.userId ? "处理中..." : "授权访问"}
++                          </CuteButton>
++                        </div>
++                      ))}
++                      {familyMembers.every((member) => babyMembers.some((item) => item.userId === member.userId)) && (
++                        <p className="text-[11px] text-text-muted">当前家庭成员都已获得此宝宝的访问权限。</p>
++                      )}
++                    </div>
+                   )}
+-                  {member.role === "admin" && (
+-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/10 text-primary font-medium flex items-center gap-0.5">
+-                      <ShieldCheck size={10} /> 创建者
+-                    </span>
++                </CuteCard>
++                  ) : (
++                <CuteCard className="p-4 mb-6 border border-amber-200/70 bg-amber-50/50 dark:bg-amber-950/20 dark:border-amber-800/40">
++                  <p className="text-xs font-semibold text-text-primary">当前家庭暂无可访问的宝宝</p>
++                  <p className="text-[11px] text-text-secondary mt-1 leading-relaxed">
++                    如果家人已经建档，请联系宝宝管理员授权，无需重复添加。
++                  </p>
++                </CuteCard>
+                   )}
++                </>
++              )}
++
++              {familyManagementSupported && myRole && (
++                <div className="mb-6 flex flex-wrap gap-2 items-center justify-between">
++                  <p className="text-xs text-text-muted">退出前请确保家庭和每个宝宝都有其他管理员。</p>
++                  <CuteButton variant="secondary" onClick={() => {
++                    if (window.confirm(`退出「${family.name}」？你将失去该家庭下所有宝宝的访问权限，重新加入需要新的邀请码。`)) {
++                      void run(leaveFamily, "已退出家庭");
++                    }
++                  }}><LogOut size={15} className="mr-1" />退出家庭</CuteButton>
+                 </div>
+-                <span className="text-xs text-text-muted">
+-                  {member.username ? "@" + member.username + " · " : ""}{member.relation ? (relationLabels[member.relation] || member.relation) : "已授权成员"}
+-                </span>
+-              </div>
+-            </div>
+-          </CuteCard>
+-        ))}
+-      </div>
+-
+-      {/* Baby-level access control */}
+-      {babyMembersSupported && (
+-        <>
+-          <h3 className="text-sm font-semibold text-text-secondary mb-3 px-1">宝宝访问权限</h3>
+-          {baby && selectedBabyId ? (
+-        <CuteCard className="p-4 mb-6">
+-          <div className="flex items-start justify-between gap-3 mb-3">
+-            <div>
+-              <p className="text-sm font-bold text-text-primary">{baby.nickname} 的授权成员</p>
+-              <p className="text-[11px] text-text-secondary mt-1 leading-relaxed">
+-                加入家庭只建立家庭关系；只有这里列出的成员才能访问这个宝宝的记录。
+-              </p>
+-            </div>
+-            <ShieldCheck size={18} className="text-primary shrink-0 mt-0.5" />
+-          </div>
+-
+-          <div className="space-y-2">
+-            {babyMembers.length === 0 ? (
+-              <p className="text-xs text-text-muted py-2">暂时没有可显示的授权成员。</p>
+-            ) : babyMembers.map((member) => {
+-              const familyMember = familyMembers.find((item) => item.userId === member.userId);
+-              const isCurrentUser = member.userId === user?.id;
+-              const roleLabel = member.role === "admin" ? "宝宝管理员" : member.role === "viewer" ? "仅查看" : "可编辑记录";
+-              return (
+-                <div key={`${member.babyId}:${member.userId}`} className="flex items-center justify-between gap-3 rounded-xl border border-divider px-3 py-2.5">
+-                  <div className="min-w-0">
+-                    <p className="text-xs font-semibold text-text-primary truncate">
+-                      {familyMember?.displayName || member.displayName}
+-                      {isCurrentUser && <span className="ml-1.5 text-[10px] text-mint">当前账号</span>}
+-                    </p>
+-                    <p className="text-[10px] text-text-muted truncate">
+-                      {familyMember?.username ? `@${familyMember.username} · ` : ""}{roleLabel}
+-                    </p>
+-                  </div>
+-                  {babyMembers.some((item) => item.userId === user?.id && item.role === "admin") && !isCurrentUser && (
+-                    <CuteButton
+-                      size="sm"
+-                      variant="secondary"
+-                      onClick={() => handleRevokeBabyAccess(member.userId)}
+-                      disabled={Boolean(updatingBabyMember)}
+-                    >
+-                      {updatingBabyMember === member.userId ? "处理中..." : "撤回访问"}
+-                    </CuteButton>
+-                  )}
+-                </div>
+-              );
+-            })}
+-          </div>
+-
+-          {babyMembers.some((item) => item.userId === user?.id && item.role === "admin") && (
+-            <div className="mt-3 pt-3 border-t border-divider/70 space-y-2">
+-              <p className="text-[11px] font-semibold text-text-secondary">授权当前家庭成员</p>
+-              {familyMembers.filter((member) => !babyMembers.some((item) => item.userId === member.userId)).map((member) => (
+-                <div key={member.userId} className="flex items-center justify-between gap-3 rounded-xl bg-primary-soft/25 px-3 py-2.5">
+-                  <div className="min-w-0">
+-                    <p className="text-xs font-semibold text-text-primary truncate">{member.displayName}</p>
+-                    <p className="text-[10px] text-text-muted truncate">
+-                      {member.username ? `@${member.username} · ` : ""}已加入家庭，等待宝宝授权
+-                    </p>
+-                  </div>
+-                  <CuteButton
+-                    size="sm"
+-                    variant="primary"
+-                    onClick={() => handleGrantBabyAccess(member.userId)}
+-                    disabled={Boolean(updatingBabyMember)}
+-                  >
+-                    {updatingBabyMember === member.userId ? "处理中..." : "授权访问"}
+-                  </CuteButton>
+-                </div>
+-              ))}
+-              {familyMembers.every((member) => babyMembers.some((item) => item.userId === member.userId)) && (
+-                <p className="text-[11px] text-text-muted">当前家庭成员都已获得此宝宝的访问权限。</p>
+               )}
+-            </div>
++            </>
+           )}
+-        </CuteCard>
+-          ) : (
+-        <CuteCard className="p-4 mb-6 border border-amber-200/70 bg-amber-50/50 dark:bg-amber-950/20 dark:border-amber-800/40">
+-          <p className="text-xs font-semibold text-text-primary">等待宝宝管理员授权</p>
+-          <p className="text-[11px] text-text-secondary mt-1 leading-relaxed">
+-            你已加入家庭，但还没有宝宝访问权限。请联系对应宝宝的管理员在“宝宝访问权限”中授权后再查看记录。
+-          </p>
+-        </CuteCard>
+-          )}
+-        </>
++        </fieldset>
+       )}
+-
+-      {/* Join another family */}
+-      <h3 className="text-sm font-semibold text-text-secondary mb-3 px-1">加入其他家庭</h3>
+-      <CuteCard className="p-4 mb-6">
+-        <form onSubmit={handleJoin} className="flex gap-2">
+-          <CuteInput
+-            placeholder="输入其他家庭的 6 位邀请码"
+-            value={joinCode}
+-            onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+-            className="flex-1"
+-          />
+-          <CuteButton type="submit" variant="secondary" disabled={joining}>
+-            <UserPlus size={16} className="mr-1" />
+-            {joining ? "加入中..." : "加入"}
+-          </CuteButton>
+-        </form>
+-      </CuteCard>
+ 
+       {/* 📖 Feature Tour & Parenting Guide */}
+       <h3 className="text-sm font-semibold text-text-secondary mb-3 px-1">功能与育儿指南</h3>
+--- a/app/onboarding/page.tsx
++++ b/app/onboarding/page.tsx
+@@ -21,6 +21,7 @@
+   const { showToast } = useToast();
+   const user = useBabyStore((s) => s.user);
+   const baby = useBabyStore((s) => s.baby);
++  const familyManagementSupported = useBabyStore(s => s.familyManagementSupported);
+   const family = useBabyStore((s) => s.family);
+   const families = useBabyStore((s) => s.families);
+   const [selectedFamilyId, setSelectedFamilyId] = useState("");
+@@ -186,9 +187,12 @@
+       <div className="min-h-[100dvh] bg-bg max-w-md mx-auto">
+         <AppHeader title="宝宝所属家庭" showBack />
+         <div className="p-4 space-y-4">
+-          <p>{user ? "当前没有可选家庭，请先加入家庭再新建宝宝。" : "未能确认登录状态，请重试或重新登录。"}</p>
+-          <CuteButton fullWidth onClick={() => router.push(user ? "/family" : "/login")}>
+-            {user ? "去加入家庭" : "去登录"}
++          <p>{user ? "请先选择宝宝所属的家庭。" : "未能确认登录状态，请重试或重新登录。"}</p>
++          {user && familyManagementSupported && (
++            <CuteButton fullWidth onClick={() => router.push("/family#create")}>创建家庭</CuteButton>
++          )}
++          <CuteButton fullWidth variant="secondary" onClick={() => router.push(user ? "/family#join" : "/login")}>
++            {user ? "加入家庭" : "去登录"}
+           </CuteButton>
+           <CuteButton fullWidth onClick={() => window.location.reload()}>重新加载</CuteButton>
+         </div>
+@@ -254,7 +258,12 @@
+             </div>
+           </FormSection>
+ 
+-          {/* Family selection (only when membership is ambiguous) */}
++          {!baby && (
++            <div className="flex items-center justify-between gap-2 text-sm">
++              <span className="break-all">所属家庭 · {families.find(item => item.id === targetFamilyId)?.name || "请选择"}</span>
++              <CuteButton variant="secondary" size="sm" onClick={() => router.push("/family")}>家庭管理</CuteButton>
++            </div>
++          )}
+           {!baby && families.length > 1 && (
+             <FormSection title="宝宝所属家庭">
+               <SegmentControl

@@ -11,8 +11,17 @@ import (
 	"time"
 )
 
+func TestAdminResetTarget(t *testing.T) {
+	if err := checkAdminResetTarget("wangzhuo"); err == nil || normalizedError(err).Status != 403 || normalizedError(err).Code != "FORBIDDEN" {
+		t.Fatal("model settings account must use self-service password recovery")
+	}
+	if err := checkAdminResetTarget("test_reset_member"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAdminResetPasswordIntegration(t *testing.T) {
-	h := newPassportConfirmationPG(t)
+	h := newReviewBoundariesPG(t)
 	s := h.server
 	s.Config = Config{JWTSecret: randomHex(32), RequestTimeout: 10 * time.Second, MaxBodyBytes: 4096}
 	s.Log = slog.Default()
@@ -23,8 +32,8 @@ func TestAdminResetPasswordIntegration(t *testing.T) {
 	s.registerAuth()
 
 	ctx := t.Context()
-	admin := newPassportConfirmationFixture(t, s.DB)
-	outsider := newPassportConfirmationFixture(t, s.DB)
+	admin := newReviewTenantFixture(t, h.controlDB)
+	outsider := newReviewTenantFixture(t, h.controlDB)
 	member, username := newID(), "test_reset_"+randomHex(6)
 	oldPassword, newPassword := randomHex(16), randomHex(16)
 	hash, err := s.passwordHash(ctx, oldPassword, 10)

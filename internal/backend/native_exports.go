@@ -79,7 +79,14 @@ func (s *Server) executeNativeExport(ctx context.Context, lease nativeTaskLease)
 	if err != nil {
 		return err
 	}
-	payload := Object{"schemaVersion": 1, "user": userDTO(user), "families": pages, "generatedAt": iso(time.Now())}
+	preferences, err := many(ctx, tx, `SELECT jsonb_build_object(
+		'feature',feature,'source',source,'profileId',profile_id,'modelId',model_id
+	) || CASE WHEN reasoning_effort IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('reasoningEffort', reasoning_effort) END
+	FROM llm_preferences WHERE user_id=$1 ORDER BY feature ASC`, input.UserID)
+	if err != nil {
+		return err
+	}
+	payload := Object{"schemaVersion": 1, "user": userDTO(user), "llmPreferences": preferences, "families": pages, "generatedAt": iso(time.Now())}
 	normalized, err := toJSONValue(payload)
 	if err != nil {
 		return err

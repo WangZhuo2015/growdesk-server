@@ -12,7 +12,7 @@ import (
 )
 
 func TestFamilyNotificationCompatibilityIntegration(t *testing.T) {
-	h := newPassportConfirmationPG(t)
+	h := newReviewBoundariesPG(t)
 	s := h.server
 	s.Config = Config{JWTSecret: randomHex(32), RequestTimeout: 10 * time.Second, MaxBodyBytes: 4096}
 	s.Log = slog.Default()
@@ -25,7 +25,7 @@ func TestFamilyNotificationCompatibilityIntegration(t *testing.T) {
 	s.registerNotifications()
 
 	ctx := t.Context()
-	fx := newPassportConfirmationFixture(t, s.DB)
+	fx := newReviewTenantFixture(t, h.controlDB)
 	if _, err := s.DB.Exec(ctx, `INSERT INTO user_sync_states(user_id,epoch,cursor,updated_at)
 		VALUES($1,$2,0,NOW()) ON CONFLICT(user_id) DO NOTHING`, fx.userID, newID()); err != nil {
 		t.Fatal("failed to prepare test user sync state")
