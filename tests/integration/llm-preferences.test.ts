@@ -41,7 +41,7 @@ function readRun(): OwnedRun {
   return run;
 }
 
-test("SH-LLM-PREFERENCES: ordinary accounts can read but cannot change persisted selections", async (t) => {
+test("SH-LLM-PREFERENCES: ordinary accounts can change only their own chat effort", async (t) => {
   const run = readRun();
   const jwtSecret = "test_integration_jwt_secret_min_32_chars_2026";
   const url = requireTestDatabaseUrl(
@@ -85,7 +85,7 @@ test("SH-LLM-PREFERENCES: ordinary accounts can read but cannot change persisted
   async function get(token: string) {
     return app.inject({ method: "GET", url: "/api/v1/web/ai/preferences", headers: { authorization: `Bearer ${token}` } });
   }
-  async function put(token: string, value: LlmPreferenceSelection) {
+  async function put(token: string, value: object) {
     return app.inject({
       method: "PUT",
       url: "/api/v1/web/ai/preferences",
@@ -136,7 +136,13 @@ test("SH-LLM-PREFERENCES: ordinary accounts can read but cannot change persisted
   const userBWrite = await put(userB.accessToken, userBChat);
   assert.equal(userBWrite.statusCode, 403, userBWrite.payload);
   assert.equal(userBWrite.json().error.code, "FORBIDDEN");
-  assert.deepEqual(await service.upsert(userB.user.id, userBChat), { data: userBChat });
+  const firstEffort = await put(userB.accessToken, { feature: "chat", reasoningEffort: "high" });
+  assert.equal(firstEffort.statusCode, 200, firstEffort.payload);
+  assert.deepEqual(firstEffort.json().data, {
+    feature: "chat", source: "api", profileId: "openai-official", modelId: "gpt-6.2-sol", reasoningEffort: "high",
+  });
+  assert.deepEqual(await service.upsert(userB.user.id, userBChat), { data: { ...userBChat, reasoningEffort: "high" } });
+  assert.deepEqual(await service.upsert(userB.user.id, { ...userBChat, reasoningEffort: null }), { data: userBChat });
   assert.deepEqual(
     (await get(userB.accessToken)).json<{ data: { preferences: LlmPreferenceSelection[] } }>().data.preferences,
     [userBChat],
@@ -146,6 +152,23 @@ test("SH-LLM-PREFERENCES: ordinary accounts can read but cannot change persisted
     [overwrite, ...concurrent].sort((left, right) => left.feature.localeCompare(right.feature)),
   );
 
+  for (const reasoningEffort of ["low", "medium", "high", "xhigh", "max", null]) {
+    const result = await put(userA.accessToken, { feature: "chat", reasoningEffort });
+    assert.equal(result.statusCode, 200, result.payload);
+    assert.deepEqual(result.json().data, reasoningEffort ? { ...overwrite, reasoningEffort } : overwrite);
+  }
+  assert.equal((await put(userA.accessToken, { ...chat, reasoningEffort: "max" })).statusCode, 403);
+  for (const invalid of [
+    { feature: "chat" },
+    { feature: "voice", reasoningEffort: "low" },
+    { feature: "chat", reasoningEffort: "none" },
+    { feature: "chat", reasoningEffort: false },
+    { feature: "chat", reasoningEffort: "low", modelId: "test_other" },
+    { feature: "chat", reasoningEffort: "max", userId: userB.user.id },
+  ]) {
+    assert.equal((await put(userA.accessToken, invalid)).statusCode, 400);
+  }
+  assert.deepEqual((await get(userB.accessToken)).json().data.preferences, [userBChat]);
   const invalidOwner = await app.inject({
     method: "PUT",
     url: "/api/v1/web/ai/preferences",

@@ -224,16 +224,33 @@ def preference_tests(base: str, owned, stamp: str):
     if save(expected[0]) != expected[0]:
         raise AssertionError("max reasoning effort did not persist")
 
+    if save({"feature": "chat", "reasoningEffort": "medium"}) != {**chat, "reasoningEffort": "medium"}:
+        raise AssertionError("effort-only change replaced an existing model")
+    if save({"feature": "chat", "reasoningEffort": "max"}) != expected[0]:
+        raise AssertionError("effort-only change failed to restore max")
+
     initial_b = expect(base, "GET", path, 200, token=token_b)["data"]["preferences"]
     if initial_b:
         raise AssertionError("new second user saw another tenant's preferences")
     b_chat = {"feature": "chat", "source": "api", "profileId": "test_profile_b", "modelId": "test_model_b"}
     expect(base, "PUT", path, 403, b_chat, token_b)
+    default_chat = {"feature": "chat", "source": "api", "profileId": "openai-official", "modelId": "gpt-6.2-sol"}
+    partial = {"feature": "chat", "reasoningEffort": "low"}
+    expect(base, "PUT", path, 401, partial)
+    for extra in ({"userId": user_a["user"]["id"]}, {"modelId": "test_change"}, {"feature": "voice"}, {"reasoningEffort": "none"}):
+        expect(base, "PUT", path, 400, {**partial, **extra}, token_b)
+    for effort in ("low", "medium", "high", "xhigh", "max", None, "low"):
+        result = expect(base, "PUT", path, 200, {**partial, "reasoningEffort": effort}, token_b)["data"]
+        expected_b = {**default_chat, **({"reasoningEffort": effort} if effort else {})}
+        if result != expected_b:
+            raise AssertionError("incorrect chat effort or model default")
+    expect(base, "PUT", path, 403, {**b_chat, "reasoningEffort": "high"}, token_b)
+    print("PASS ordinary account chat effort: all five levels, reset, model restrictions", flush=True)
     a_before_restart = expect(base, "GET", path, 200, token=token_a)["data"]["preferences"]
     b_before_restart = expect(base, "GET", path, 200, token=token_b)["data"]["preferences"]
     if sorted(a_before_restart, key=lambda item: item["feature"]) != sorted(expected, key=lambda item: item["feature"]):
         raise AssertionError("user A's per-feature selections were lost or overwritten")
-    if b_before_restart:
+    if b_before_restart != [expected_b]:
         raise AssertionError("user B's selection was not isolated")
 
     forged_owner = {**expected[0], "userId": user_b["user"]["id"]}
@@ -251,16 +268,16 @@ def preference_tests(base: str, owned, stamp: str):
     print("PASS real Go HTTP: authenticated user isolation and MCP audience rejection", flush=True)
     print("PASS five independent selections saved concurrently: chat, daily_summary, tips, voice, medical_ocr", flush=True)
     print("PASS forged owner and provider credential/endpoint fields rejected", flush=True)
-    return token_a, token_b, expected
+    return token_a, token_b, expected, expected_b
 
 
-def restart_readback(base: str, token_a: str, token_b: str, expected) -> None:
+def restart_readback(base: str, token_a: str, token_b: str, expected, expected_b) -> None:
     path = "/api/v1/web/ai/preferences"
     a_values = expect(base, "GET", path, 200, token=token_a)["data"]["preferences"]
     b_values = expect(base, "GET", path, 200, token=token_b)["data"]["preferences"]
     if sorted(a_values, key=lambda item: item["feature"]) != sorted(expected, key=lambda item: item["feature"]):
         raise AssertionError("user A's selections changed across the Go process restart")
-    if b_values:
+    if b_values != [expected_b]:
         raise AssertionError("user B's selection changed across the Go process restart")
 
 
@@ -342,7 +359,7 @@ def main() -> int:
         owned.start()
         stage = "Go API process and HTTP assertions"
         base, proc, _ = start_go_process(owned, binary)
-        token_a, token_b, expected = preference_tests(base, owned, stamp)
+        token_a, token_b, expected, expected_b = preference_tests(base, owned, stamp)
 
         stage = "Go OS process restart"
         stop_go_process(proc)
@@ -350,9 +367,9 @@ def main() -> int:
             raise AssertionError("old Go API process remained alive after SIGTERM")
         print("PASS old Go API OS process stopped cleanly", flush=True)
         restarted_base, _, _ = start_go_process(owned, binary)
-        restart_readback(restarted_base, token_a, token_b, expected)
+        restart_readback(restarted_base, token_a, token_b, expected, expected_b)
         print("PASS fresh Go API OS process read back persisted per-user selections", flush=True)
-        print("PASS no model provider calls; only test profile/model identifiers were persisted", flush=True)
+        print("PASS no model provider calls; preferences confined to disposable test accounts", flush=True)
         exit_code = 0
     except (AssertionError, RuntimeError) as error:
         print(f"FAIL stage={stage} error={str(error)}", file=sys.stderr, flush=True)

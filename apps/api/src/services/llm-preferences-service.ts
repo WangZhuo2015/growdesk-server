@@ -1,5 +1,5 @@
 import type pg from "pg";
-import type { LlmPreferenceSelection } from "@growdesk/contracts";
+import type { LlmPreferenceSelection, LlmPreferenceUpdate } from "@growdesk/contracts";
 
 type Database = Pick<pg.Pool, "query">;
 
@@ -8,6 +8,7 @@ interface LlmPreferenceRow {
   source: LlmPreferenceSelection["source"];
   profile_id: string;
   model_id: string;
+  reasoning_effort: LlmPreferenceSelection["reasoningEffort"];
 }
 
 function selection(row: LlmPreferenceRow): LlmPreferenceSelection {
@@ -16,6 +17,7 @@ function selection(row: LlmPreferenceRow): LlmPreferenceSelection {
     source: row.source,
     profileId: row.profile_id,
     modelId: row.model_id,
+    ...(row.reasoning_effort == null ? {} : { reasoningEffort: row.reasoning_effort }),
   };
 }
 
@@ -25,7 +27,7 @@ export class LlmPreferencesService {
 
   async list(userId: string): Promise<{ data: { preferences: LlmPreferenceSelection[] } }> {
     const result = await this.pool.query<LlmPreferenceRow>(
-      `SELECT feature, source, profile_id, model_id
+      `SELECT feature, source, profile_id, model_id, reasoning_effort
        FROM llm_preferences
        WHERE user_id = $1
        ORDER BY feature ASC`,
@@ -36,18 +38,31 @@ export class LlmPreferencesService {
 
   async upsert(
     userId: string,
-    value: LlmPreferenceSelection,
+    value: LlmPreferenceUpdate,
   ): Promise<{ data: LlmPreferenceSelection }> {
+    if (!("source" in value)) {
+      const result = await this.pool.query<LlmPreferenceRow>(
+        `INSERT INTO llm_preferences (user_id, feature, source, profile_id, model_id, reasoning_effort)
+         VALUES ($1, 'chat', 'api', 'openai-official', 'gpt-6.2-sol', $2)
+         ON CONFLICT (user_id, feature) DO UPDATE SET
+           reasoning_effort = EXCLUDED.reasoning_effort,
+           updated_at = CURRENT_TIMESTAMP
+         RETURNING feature, source, profile_id, model_id, reasoning_effort`,
+        [userId, value.reasoningEffort],
+      );
+      return { data: selection(result.rows[0]!) };
+    }
     const result = await this.pool.query<LlmPreferenceRow>(
-      `INSERT INTO llm_preferences (user_id, feature, source, profile_id, model_id)
-       VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO llm_preferences (user_id, feature, source, profile_id, model_id, reasoning_effort)
+       VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (user_id, feature) DO UPDATE SET
          source = EXCLUDED.source,
          profile_id = EXCLUDED.profile_id,
          model_id = EXCLUDED.model_id,
+         reasoning_effort = CASE WHEN $7::boolean THEN EXCLUDED.reasoning_effort ELSE llm_preferences.reasoning_effort END,
          updated_at = CURRENT_TIMESTAMP
-       RETURNING feature, source, profile_id, model_id`,
-      [userId, value.feature, value.source, value.profileId, value.modelId],
+       RETURNING feature, source, profile_id, model_id, reasoning_effort`,
+      [userId, value.feature, value.source, value.profileId, value.modelId, value.reasoningEffort, value.reasoningEffort !== undefined],
     );
     return { data: selection(result.rows[0]!) };
   }

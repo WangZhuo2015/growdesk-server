@@ -31913,7 +31913,7 @@
       },
       "put": {
         "operationId": "upsertWebAiPreference",
-        "summary": "Save one AI feature selection (designated account only)",
+        "summary": "Save personal chat effort or a full AI selection (designated account only)",
         "tags": [
           "Web AI"
         ],
@@ -31922,135 +31922,190 @@
           "content": {
             "application/json": {
               "schema": {
-                "additionalProperties": false,
-                "type": "object",
-                "required": [
-                  "feature",
-                  "source",
-                  "profileId",
-                  "modelId"
-                ],
-                "properties": {
-                  "feature": {
-                    "anyOf": [
-                      {
+                "anyOf": [
+                  {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "required": [
+                      "feature",
+                      "source",
+                      "profileId",
+                      "modelId"
+                    ],
+                    "properties": {
+                      "feature": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "chat"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "daily_summary"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "tips"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "record_parse"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "nutrition_parse"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "search"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "growth_ocr"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "medical_ocr"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "voice"
+                            ]
+                          }
+                        ]
+                      },
+                      "source": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "api"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "chatgpt"
+                            ]
+                          }
+                        ]
+                      },
+                      "profileId": {
+                        "minLength": 1,
+                        "maxLength": 100,
+                        "type": "string"
+                      },
+                      "modelId": {
+                        "minLength": 1,
+                        "maxLength": 200,
+                        "type": "string"
+                      },
+                      "reasoningEffort": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "low"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "medium"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "high"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "xhigh"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "max"
+                            ]
+                          }
+                        ],
+                        "nullable": true
+                      }
+                    }
+                  },
+                  {
+                    "additionalProperties": false,
+                    "type": "object",
+                    "required": [
+                      "feature",
+                      "reasoningEffort"
+                    ],
+                    "properties": {
+                      "feature": {
                         "type": "string",
                         "enum": [
                           "chat"
                         ]
                       },
-                      {
-                        "type": "string",
-                        "enum": [
-                          "daily_summary"
-                        ]
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          "tips"
-                        ]
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          "record_parse"
-                        ]
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          "nutrition_parse"
-                        ]
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          "search"
-                        ]
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          "growth_ocr"
-                        ]
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          "medical_ocr"
-                        ]
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          "voice"
-                        ]
+                      "reasoningEffort": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "low"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "medium"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "high"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "xhigh"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "enum": [
+                              "max"
+                            ]
+                          }
+                        ],
+                        "nullable": true
                       }
-                    ]
-                  },
-                  "source": {
-                    "anyOf": [
-                      {
-                        "type": "string",
-                        "enum": [
-                          "api"
-                        ]
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          "chatgpt"
-                        ]
-                      }
-                    ]
-                  },
-                  "profileId": {
-                    "minLength": 1,
-                    "maxLength": 100,
-                    "type": "string"
-                  },
-                  "modelId": {
-                    "minLength": 1,
-                    "maxLength": 200,
-                    "type": "string"
-                  },
-                  "reasoningEffort": {
-                    "anyOf": [
-                      {
-                        "type": "string",
-                        "enum": [
-                          "low"
-                        ]
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          "medium"
-                        ]
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          "high"
-                        ]
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          "xhigh"
-                        ]
-                      },
-                      {
-                        "type": "string",
-                        "enum": [
-                          "max"
-                        ]
-                      }
-                    ],
-                    "nullable": true
+                    }
                   }
-                }
+                ]
               }
             }
           }

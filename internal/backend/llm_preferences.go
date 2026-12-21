@@ -38,22 +38,30 @@ func (s *Server) getLlmPreferences(ctx context.Context, r *Request) (Result, err
 }
 
 func (s *Server) upsertLlmPreference(ctx context.Context, r *Request) (Result, error) {
-	if !isSystemAdmin(r.Principal.Username) {
+	effort, supplied := r.Body["reasoningEffort"]
+	// Only the strict two-field request can bypass model selection permissions.
+	effortOnly := supplied && len(r.Body) == 2 && r.Body["feature"] == "chat"
+	if !effortOnly && !isSystemAdmin(r.Principal.Username) {
 		return Result{}, apiError(403, "FORBIDDEN", "Model settings are restricted to the designated account")
 	}
-	effort, supplied := r.Body["reasoningEffort"]
+	source, profile, model := text(r.Body["source"]), text(r.Body["profileId"]), text(r.Body["modelId"])
+	if effortOnly {
+		// Defaults apply only on insert. An effort update must never replace
+		// a saved selection, including one changed by a concurrent request.
+		source, profile, model = "api", "openai-official", "gpt-6.2-sol"
+	}
 	row, err := one(ctx, s.DB, `INSERT INTO llm_preferences(user_id,feature,source,profile_id,model_id,reasoning_effort)
 		VALUES($1,$2,$3,$4,$5,$6)
 		ON CONFLICT(user_id,feature) DO UPDATE SET
-			source=EXCLUDED.source,
-			profile_id=EXCLUDED.profile_id,
-			model_id=EXCLUDED.model_id,
+			source=CASE WHEN $8::boolean THEN llm_preferences.source ELSE EXCLUDED.source END,
+			profile_id=CASE WHEN $8::boolean THEN llm_preferences.profile_id ELSE EXCLUDED.profile_id END,
+			model_id=CASE WHEN $8::boolean THEN llm_preferences.model_id ELSE EXCLUDED.model_id END,
 			reasoning_effort=CASE WHEN $7::boolean THEN EXCLUDED.reasoning_effort ELSE llm_preferences.reasoning_effort END,
 			updated_at=CURRENT_TIMESTAMP
 		RETURNING jsonb_build_object(
 			'feature',feature,'source',source,'profileId',profile_id,'modelId',model_id
 		) || CASE WHEN reasoning_effort IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('reasoningEffort', reasoning_effort) END`,
-		r.Principal.UserID, text(r.Body["feature"]), text(r.Body["source"]), text(r.Body["profileId"]), text(r.Body["modelId"]), effort, supplied)
+		r.Principal.UserID, text(r.Body["feature"]), source, profile, model, effort, supplied, effortOnly)
 	if err != nil {
 		return Result{}, err
 	}

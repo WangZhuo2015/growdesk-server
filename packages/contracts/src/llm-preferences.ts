@@ -21,17 +21,28 @@ export const LlmPreferenceSourceSchema = Type.Union([
 ]);
 export type LlmPreferenceSource = Static<typeof LlmPreferenceSourceSchema>;
 
+const reasoningEffortSchema = Type.Union([
+    Type.Literal("low"), Type.Literal("medium"), Type.Literal("high"), Type.Literal("xhigh"), Type.Literal("max"), Type.Null(),
+  ]);
+
 /** User-selected catalogue references only; never provider credentials or endpoints. */
 export const LlmPreferenceSelectionSchema = Type.Object({
   feature: LlmPreferenceFeatureSchema,
   source: LlmPreferenceSourceSchema,
   profileId: Type.String({ minLength: 1, maxLength: 100 }),
   modelId: Type.String({ minLength: 1, maxLength: 200 }),
-  reasoningEffort: Type.Optional(Type.Union([
-    Type.Literal("low"), Type.Literal("medium"), Type.Literal("high"), Type.Literal("xhigh"), Type.Literal("max"), Type.Null(),
-  ])),
+  reasoningEffort: Type.Optional(reasoningEffortSchema),
 }, { $id: "LlmPreferenceSelection", additionalProperties: false });
 export type LlmPreferenceSelection = Static<typeof LlmPreferenceSelectionSchema>;
+
+export const LlmPreferenceUpdateSchema = Type.Union([
+  LlmPreferenceSelectionSchema,
+  Type.Object({
+    feature: Type.Literal("chat"),
+    reasoningEffort: reasoningEffortSchema,
+  }, { additionalProperties: false }),
+]);
+export type LlmPreferenceUpdate = Static<typeof LlmPreferenceUpdateSchema>;
 
 export const LlmPreferencesResponseSchema = Type.Object({
   data: Type.Object({ preferences: Type.Array(LlmPreferenceSelectionSchema) }, { additionalProperties: false }),
@@ -57,10 +68,10 @@ export const LLM_PREFERENCE_ROUTE_DEFINITIONS: RouteDefinition[] = [
     method: "PUT",
     path: "/api/v1/web/ai/preferences",
     operationId: "upsertWebAiPreference",
-    summary: "Save one AI feature selection (designated account only)",
+    summary: "Save personal chat effort or a full AI selection (designated account only)",
     tags: ["Web AI"],
     implementationStatus: "READY",
-    body: LlmPreferenceSelectionSchema,
+    body: LlmPreferenceUpdateSchema,
     responses: {
       200: UpsertLlmPreferenceResponseSchema,
       400: ApiErrorEnvelopeSchema,

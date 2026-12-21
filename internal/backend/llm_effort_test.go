@@ -47,3 +47,28 @@ func TestLlmEffortContractValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestChatEffortOnlyContract(t *testing.T) {
+	c, err := LoadContract()
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := c.ByID["upsertWebAiPreference"]
+	for _, tc := range []struct {
+		body  Object
+		valid bool
+	}{
+		{Object{"feature": "chat", "reasoningEffort": "low"}, true},
+		{Object{"feature": "chat", "reasoningEffort": nil}, true},
+		{Object{"feature": "chat"}, false},
+		{Object{"feature": "chat", "reasoningEffort": "none"}, false},
+		{Object{"feature": "voice", "reasoningEffort": "low"}, false},
+		{Object{"feature": "chat", "reasoningEffort": "low", "modelId": "test_override"}, false},
+		{Object{"feature": "chat", "reasoningEffort": "max", "userId": "test_other"}, false},
+	} {
+		err := route.Validate(httptest.NewRequest("PUT", "/api/v1/web/ai/preferences", nil), nil, tc.body)
+		if (err == nil) != tc.valid {
+			t.Errorf("body=%v valid=%t err=%v", tc.body, tc.valid, err)
+		}
+	}
+}
