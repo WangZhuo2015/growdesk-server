@@ -502,15 +502,34 @@ func validateCareMutation(ctx context.Context, q Querier, d careSpec, scope Scop
 			return apiError(400, "INVALID_SLEEP_INTERVAL", "endedAt cannot be earlier than startedAt")
 		}
 	}
-	if ended == nil && (op == "create" || existing["ended_at"] != nil) {
+	// Serialize the interval check with the write for this baby. Current callers
+	// also hold the family sync-state lock; this narrower lock keeps the domain
+	// invariant safe if another transaction wrapper is added later.
+	if _, err = q.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('growdesk:sleep-interval:' || $1, 0))`, scope.BabyID); err != nil {
+		return err
+	}
+	if ended == nil {
 		var otherID string
-		err = q.QueryRow(ctx, `SELECT id FROM sleep_records WHERE baby_id=$1 AND id<>$2 AND ended_at IS NULL AND deleted_at IS NULL LIMIT 1`, scope.BabyID, id).Scan(&otherID)
+		err = q.QueryRow(ctx, `SELECT id FROM sleep_records
+			WHERE family_id=$1 AND baby_id=$2 AND id<>$3 AND ended_at IS NULL AND deleted_at IS NULL
+			LIMIT 1`, scope.FamilyID, scope.BabyID, id).Scan(&otherID)
 		if err == nil {
 			return apiError(409, "ACTIVE_SLEEP_EXISTS", "An active sleep record already exists for baby")
 		}
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
+	}
+	var overlappingID string
+	err = q.QueryRow(ctx, `SELECT id FROM sleep_records
+		WHERE family_id=$1 AND baby_id=$2 AND id<>$3 AND deleted_at IS NULL
+		  AND tstzrange(started_at, ended_at, '[)') && tstzrange($4::timestamptz, $5::timestamptz, '[)')
+		LIMIT 1`, scope.FamilyID, scope.BabyID, id, st, ended).Scan(&overlappingID)
+	if err == nil {
+		return apiError(409, "SLEEP_OVERLAP", "这段睡眠时间与已有记录重叠，请调整入睡或醒来时间后再保存。")
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
 	}
 	return nil
 }

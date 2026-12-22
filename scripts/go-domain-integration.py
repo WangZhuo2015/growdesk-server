@@ -331,7 +331,7 @@ class Scenario:
         winner = next(data['data'] for status, data in results if status == 201)
         self.call('PATCH', sleep_path + '/' + winner['id'], 400, {'baseVersion': '1', 'endedAt': '2026-05-02T08:00:00Z'}, owner, observe='negative sleep interval')
         self.call('PATCH', sleep_path + '/' + winner['id'], 200, {'baseVersion': '1', 'endedAt': '2026-05-02T10:00:00Z'}, owner)
-        self.call('POST', sleep_path, 201, active, owner)
+        self.call('POST', sleep_path, 201, {**active, 'startedAt': '2026-05-02T10:00:00Z'}, owner)
         self.call('PATCH', sleep_path + '/' + winner['id'], 409, {'baseVersion': '2', 'endedAt': None}, owner, observe='cannot reopen second active sleep')
 
         self.call('POST', bp + '/members', 201, {'userId': cid, 'role': 'viewer'}, owner)
